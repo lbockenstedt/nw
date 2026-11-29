@@ -1246,6 +1246,37 @@ def _parse_lldp_fixed_width(text: str, normalise_mac) -> List[dict]:
     return records
 
 
+def _is_lldp_kv_layout(text: str) -> bool:
+    """True when the text is key/value LLDP detail (has a ``Port :`` header line)."""
+    # Any line starting with "Port:" or "Local Port:" marks the layout.
+    return any(re.match(r'^\s*(?:Local\s+)?Port\s*:', line, re.IGNORECASE)
+               for line in (text or "").splitlines())
+
+
+def _lldp_kv_all_zero(text: str) -> bool:
+    """True only when every per-port block explicitly reports zero neighbours.
+
+    The output is split on each ``Port :`` header. Every block must carry a
+    ``Neighbor Entries`` line, and every such value must be exactly ``0``. A
+    block with no counter, or a non-zero / annotated / unreadable value,
+    disqualifies the whole answer (edges may have been lost), so it is False.
+    """
+    # Split into per-port blocks; text before the first header is ignored.
+    blocks = re.split(r'^\s*(?:Local\s+)?Port\s*:.*$', text or "",
+                      flags=re.IGNORECASE | re.MULTILINE)[1:]
+    # No port header at all: not this layout.
+    if not blocks:
+        return False
+    for block in blocks:
+        # Every "Neighbor Entries" label in the block, matched loosely.
+        values = re.findall(r'^\s*Neighbor\s+Entries\s*:(.*)$', block,
+                            re.IGNORECASE | re.MULTILINE)
+        # A counterless block, or any value other than a bare 0, disqualifies.
+        if not values or not all(re.fullmatch(r'\s*0\s*', v) for v in values):
+            return False
+    return True
+
+
 def _parse_lldp_kv(text: str, normalise_mac) -> tuple:
     """Key/value LLDP neighbour detail (AOS-CX ``show lldp neighbor-info
     detail``, AOS-S per-port detail). Returns ``(is_kv_layout, records)``.
@@ -1262,9 +1293,8 @@ def _parse_lldp_kv(text: str, normalise_mac) -> tuple:
     """
     # The layout is key/value if any line starts with "Port:" or "Local Port:".
     lines = text.splitlines()
-    is_kv_layout = any(re.match(r'^\s*(?:Local\s+)?Port\s*:', line, re.IGNORECASE) for line in lines)
     # Not this layout.
-    if not is_kv_layout:
+    if not _is_lldp_kv_layout(text):
         return (False, [])
 
     # Finished records and the record being built.
@@ -1694,7 +1724,9 @@ async def cli_get_lldp_detail(session: CliSession, object_type: str) -> List[dic
         return []
     # Parse the output into neighbour records.
     rows = parse_lldp_detail(text, object_type)
-    if not rows and text and text.strip():
+    if not rows and text and text.strip() and not _lldp_kv_all_zero(text):
+        # A recognised key/value layout with every port at "Neighbor Entries : 0"
+        # is a legitimate "no neighbours" answer, not a gap (nw#309).
         # Non-empty output that matched no layout: a parser gap, not an answer.
         # Surfaced at warning so a vendor format change is visible instead of
         # quietly reducing the device to zero edges.
