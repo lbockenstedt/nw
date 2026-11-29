@@ -485,3 +485,71 @@ Number of neighbors: 1
     rows = cli_io.parse_lldp_detail(text, "gateway")
     assert [r["local_port"] for r in rows] == ["GE0/0/2"]
     assert rows[0]["remote_port"] == "1/1/3"
+
+
+def test_cx_all_ports_zero_neighbours_is_quiet(caplog):
+    """nw#309: AOS-CX prints a block per port; when every port has
+    ``Neighbor Entries : 0`` the answer is a legitimate zero edges, and must
+    not log the 'parser gap' warning."""
+    text = ("-" * 40 + "\nPort                           : 1/1/1\n"
+            "Neighbor Entries               : 0\n\n" + "-" * 40 +
+            "\nPort                           : 1/1/2\n"
+            "Neighbor Entries               : 0\n")
+    sess = _FakeSessionByCmd({"show lldp neighbor-info detail": text})
+    with caplog.at_level("WARNING"):
+        rows = _run(cli_io.cli_get_lldp_detail(sess, "cx_switch"))
+    assert rows == []
+    assert not any("parser gap" in r.getMessage() for r in caplog.records)
+
+
+def test_cx_nonzero_count_with_unparsed_fields_still_warns(caplog):
+    """nw#309: a non-zero ``Neighbor Entries`` count with zero parsed rows
+    (firmware renamed the neighbour fields) is a real parser gap and must warn."""
+    text = ("Port                           : 1/1/1\n"
+            "Neighbor Entries               : 1\n"
+            "Remote Device Label            : something-new\n")
+    sess = _FakeSessionByCmd({"show lldp neighbor-info detail": text})
+    with caplog.at_level("WARNING"):
+        rows = _run(cli_io.cli_get_lldp_detail(sess, "cx_switch"))
+    assert rows == []
+    assert any("parser gap" in r.getMessage() for r in caplog.records)
+
+
+def test_cx_zero_then_annotated_nonzero_count_still_warns(caplog):
+    """nw#309: one port at ``Neighbor Entries : 0`` must not hide another port
+    whose count is annotated/unreadable (``1 (unparsed)``) with renamed fields."""
+    text = ("Port                           : 1/1/1\n"
+            "Neighbor Entries               : 0\n\n"
+            "Port                           : 1/1/2\n"
+            "Neighbor Entries               : 1 (unparsed)\n"
+            "Remote Device Label            : something-new\n")
+    sess = _FakeSessionByCmd({"show lldp neighbor-info detail": text})
+    with caplog.at_level("WARNING"):
+        rows = _run(cli_io.cli_get_lldp_detail(sess, "cx_switch"))
+    assert rows == []
+    assert any("parser gap" in r.getMessage() for r in caplog.records)
+
+
+def test_cx_zero_port_plus_counterless_port_with_unknown_fields_warns(caplog):
+    """nw#309: a block with no ``Neighbor Entries`` counter cannot be called
+    empty, so it disqualifies the quiet path even beside a zero-count port."""
+    text = ("Port                           : 1/1/1\n"
+            "Neighbor Entries               : 0\n\n"
+            "Port                           : 1/1/2\n"
+            "Remote Device Label            : something-new\n")
+    sess = _FakeSessionByCmd({"show lldp neighbor-info detail": text})
+    with caplog.at_level("WARNING"):
+        rows = _run(cli_io.cli_get_lldp_detail(sess, "cx_switch"))
+    assert rows == []
+    assert any("parser gap" in r.getMessage() for r in caplog.records)
+
+
+def test_cx_real_fixture_is_not_all_zero_and_still_parses(caplog):
+    """The real CX fixture has non-zero ports: it parses edges and is never
+    treated as the quiet all-zero case."""
+    assert cli_io._lldp_kv_all_zero(CX_REAL) is False
+    sess = _FakeSessionByCmd({"show lldp neighbor-info detail": CX_REAL})
+    with caplog.at_level("WARNING"):
+        rows = _run(cli_io.cli_get_lldp_detail(sess, "cx_switch"))
+    assert len(rows) == 3
+    assert not any("parser gap" in r.getMessage() for r in caplog.records)
