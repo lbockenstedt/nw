@@ -516,6 +516,16 @@ class NwSpoke(BaseSpoke):
         device_id = (data or {}).get("device_id", "") if isinstance(data, dict) else ""
         tenant = (data or {}).get("tenant") if isinstance(data, dict) else None
 
+        if normalized_cmd == "NW_VERIFY_CREDENTIAL":
+            return await self.engine.verify_credential(
+                device_id, tenant, (data or {}).get("candidates"))
+
+        if normalized_cmd == "NW_AUDIT_FIREWALL":
+            return await self.engine.audit_firewall(device_id, tenant)
+
+        if normalized_cmd == "NW_RESET_CREDENTIAL":
+            return await self.engine.reset_credential(device_id, tenant, (data or {}).get("candidates"))
+
         if normalized_cmd == "NW_PROBE":
             # Reachability probe.
             return await self.engine.probe(device_id, tenant)

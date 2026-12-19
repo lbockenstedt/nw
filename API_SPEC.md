@@ -84,6 +84,65 @@ bound to this spoke via `UPDATE_CONFIG`. Each device dict:
 - `NW_RUN_CONFIG` `{"device_id","commands":[...]}` → not implemented this pass
   (`{"status":"ERROR","applied":[],"errors":["run_config not implemented ..."]}`).
 
+### Read-only firewall audit
+- `NW_AUDIT_FIREWALL` `{"device_id": "<id>", "tenant": "<owning tenant>"}`:
+  supported for `object_type="pfsense"` only. The device must belong to the
+  requesting tenant, even if it is otherwise visible as shared infrastructure.
+  Uses fleet-delivered vault credentials, password-only SSH and mandatory
+  `LM_NW_KNOWN_HOSTS` host pinning; no caller commands or paths are accepted.
+- Reads `/conf/config.xml`, then attempts fixed read-only `pfctl -a '*' -sr`
+  and `pfctl -a '*' -sn` queries. Raw XML is parsed on NW and discarded.
+  The response contains configured `rules`, explicit `nat` mappings, static
+  alias expansions, flags, `collected_at`, hashes, runtime collection
+  status/line counts and limitations. Password/key sections are excluded.
+- Returns `SUCCESS` when configuration and runtime reads succeed, `PARTIAL`
+  when runtime evidence is unavailable, and `ERROR` on failed authentication,
+  malformed/oversized configuration, missing pins or timeout. Configuration and
+  expanded evidence are capped at 2 MiB; attempts have a five-minute cooldown.
+  `compliance` is always `not_assessed`: this is not packet-flow simulation,
+  proof of an open service, policy scoring or a configuration-write adapter.
+
+### Explicit local password reset
+- `NW_RESET_CREDENTIAL` uses the same `{device_id, tenant, candidates}` shape as
+  credential verification, with exactly two immutable versions ordered newest
+  then the target's recovery version (not necessarily adjacent). Supports `object_type="cx_switch"` with `transport="ssh"` and
+  `object_type="aos_switch"` with SSH (including its default/auto transport);
+  the device must belong to the requesting tenant.
+- Requires `LM_NW_KNOWN_HOSTS`, disabled SSH debug logging, an existing unchanged
+  account and local-only SSH authentication. CX accepts distinct 1–32
+  printable-ASCII passwords; AOS-S accepts 1–64 characters without spaces. Newlines/control
+  characters and unsupported platforms are refused before connecting.
+- The latest password is tried first; only explicit authentication refusal
+  allows the previous password. It uses the documented AOS-CX
+  `user <USERNAME> password` interactive prompts, preserving group membership.
+  Raw passwords are never embedded into CLI commands or returned.
+- AOS-S supports an explicitly named manager only, with `include-credentials`
+  already enabled in running and startup configuration. It uses
+  `password manager user-name <USERNAME>` prompts, reads startup with
+  `show config` and saves with `write memory`. It never enables credential
+  inclusion or changes an operator/AAA account. VT100 cursor queries are answered.
+- A clean running/startup baseline is required. New credentials must authenticate
+  in a fresh SSH session; only a password-only configuration difference may be
+  saved, and saved configuration is checked. A repeated latest-password request
+  never reassigns the password or certifies a new rotation date.
+- `SUCCESS` returns `{version, changed}`. Errors attempt old-password recovery
+  and return an explicit ERROR; uncertain outcomes require manual recovery.
+  The shared credential-operation cooldown is five minutes. This does not
+  implement generic `NW_RUN_CONFIG` or scheduled rotations.
+  Central configuration-management/template-controlled passwords are not
+  supported by direct resets; source-configuration integration is deferred.
+
+### Tenant credential verification
+- `NW_VERIFY_CREDENTIAL` `{"device_id","tenant","candidates":[
+  {"version":2,"credential":{"password":"..."}}]}` verifies password-only SSH
+  authentication on an own-tenant device. `LM_NW_KNOWN_HOSTS` is required; SSH
+  key and agent authentication are disabled. At most two versions are attempted,
+  newest first; only explicit authentication refusal allows the second attempt.
+  Every device has a five-minute cooldown. Success returns
+  `{"status":"SUCCESS","data":{"version":2}}`, never credentials. Timeout,
+  host-key failure, unsupported credentials and refusal return an ERROR.
+  This command performs no device configuration writes.
+
 ## Driver / transport matrix
 
 | object_type  | default transport | vendor CLI / API                             |
