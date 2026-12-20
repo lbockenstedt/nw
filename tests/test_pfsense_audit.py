@@ -174,6 +174,59 @@ def test_missing_host_pin_never_connects(monkeypatch):
     assert run(audit.collect({}))["status"] == "ERROR"
 
 
+@pytest.mark.parametrize("field,value", [
+    ("username", 1), ("username", True), ("username", ["operator"]), ("username", " "),
+    ("password", 1), ("password", True), ("password", {"password": "private"}),
+])
+def test_malformed_inventory_credentials_never_attempt_ssh(monkeypatch, field, value):
+    """Reject non-string credentials before opening SSH or consuming an attempt."""
+    monkeypatch.setenv("LM_NW_KNOWN_HOSTS", "/fixture/known_hosts")
+    monkeypatch.delenv("LM_NW_SSH_DEBUG", raising=False)
+    calls, attempts = [], []
+
+    async def connect(*args, **kwargs):
+        """Malformed credentials cannot reach the transport."""
+        calls.append(kwargs)
+
+    monkeypatch.setattr(asyncssh, "connect", connect)
+    device = {"address": "firewall.invalid", "username": "operator", "password": "synthetic"}
+    result = run(audit.collect({**device, field: value}, on_attempt=lambda: attempts.append(True)))
+    assert result["status"] == "ERROR" and not calls and not attempts
+
+
+@pytest.mark.parametrize("error,queries", [
+    (asyncssh.ConnectionLost, 1), (OSError, 1), (TimeoutError, 2), (ValueError, 2),
+])
+def test_runtime_connection_loss_skips_remaining_queries(monkeypatch, error, queries):
+    """Lost sessions stop queries; command failures retain independent NAT collection."""
+    from types import SimpleNamespace
+    monkeypatch.setenv("LM_NW_KNOWN_HOSTS", "/fixture/known_hosts")
+    calls = []
+
+    async def closed():
+        """Complete synthetic connection shutdown."""
+
+    async def connect(*args, **kwargs):
+        """Open one fake pinned session."""
+        return SimpleNamespace(close=lambda: None, wait_closed=closed)
+
+    async def command(connection, value):
+        """Read configuration, then fail only the filter query."""
+        if value == audit._COMMANDS["configuration"]:
+            return CONFIG
+        calls.append(value)
+        if value == audit._COMMANDS["filter"]:
+            raise error("private-runtime-output")
+        return "nat rule\n"
+
+    monkeypatch.setattr(asyncssh, "connect", connect)
+    monkeypatch.setattr(audit, "_command", command)
+    response = run(audit.collect({"address": "firewall.invalid", "username": "operator", "password": "synthetic"}))
+    assert response["status"] == "PARTIAL" and response["data"]["rules"]
+    assert len(calls) == queries and response["data"]["runtime"]["nat"]["collected"] is (queries == 2)
+    assert "private-runtime-output" not in str(response)
+
+
 @pytest.mark.parametrize("error", [TimeoutError, OSError, asyncssh.ConnectionLost])
 def test_runtime_failure_preserves_parsed_configuration(monkeypatch, error):
     """Failed runtime reads cannot discard already collected rules and NAT."""
