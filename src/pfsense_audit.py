@@ -188,9 +188,10 @@ async def _command(connection, command):
         await asyncio.gather(*tasks, return_exceptions=True)
 
 
-async def collect(device):
+async def collect(device, on_attempt=None):
     """Use pinned, password-only SSH; return only projected JSON audit evidence."""
     import asyncssh
+    from credential_check import ssh_endpoint
     known_hosts = os.environ.get("LM_NW_KNOWN_HOSTS")
     if not known_hosts:
         return {"status": "ERROR", "message": "Configure LM_NW_KNOWN_HOSTS before firewall audits"}
@@ -198,9 +199,12 @@ async def collect(device):
         return {"status": "ERROR", "message": "A vault-backed SSH username and password are required"}
     connection = None
     try:
+        address, port = ssh_endpoint(device)
         # No agent/key fallback can hide an invalid inventory credential.
+        if on_attempt is not None:
+            on_attempt()
         connection = await asyncio.wait_for(asyncssh.connect(
-            device["address"], port=int(device.get("port") or 22),
+            address, port=port,
             username=device["username"], password=device["password"],
             known_hosts=known_hosts, client_keys=[], agent_path=None,
             preferred_auth="password", login_timeout=10), timeout=15)
@@ -212,12 +216,12 @@ async def collect(device):
                 text = await _command(connection, _COMMANDS[name])
                 runtime[name] = {"collected": True, "lines": len(text.splitlines()),
                                  "sha256": hashlib.sha256(text.encode()).hexdigest()}
-            except ValueError:
+            except (ValueError, TimeoutError, OSError, asyncssh.Error):
                 runtime[name] = {"collected": False}
         result.update(collected_at=int(time.time()), runtime=runtime)
         partial = any(not evidence["collected"] for evidence in runtime.values())
         if partial:
-            result["limitations"].append("Active rules/NAT could not be fully read; check SSH permissions.")
+            result["limitations"].append("Active rules/NAT could not be fully read; check SSH permissions and connectivity.")
         return {"status": "PARTIAL" if partial else "SUCCESS", "data": result,
                 "errors": ["Active firewall evidence unavailable"] if partial else []}
     except (ValueError, TimeoutError, OSError, asyncssh.Error):
