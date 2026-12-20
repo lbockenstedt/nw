@@ -308,7 +308,9 @@ def test_discovery_only_is_reported_even_when_nothing_is_reachable():
     assert res["discovery_only"] is True
 
 
-def test_ssh_identify_falls_back_to_prompt_hostname(monkeypatch):
+@pytest.mark.parametrize("verified", [False, True])
+@pytest.mark.parametrize("password_evidence", [False, True])
+def test_ssh_identify_falls_back_to_prompt_hostname(monkeypatch, verified, password_evidence):
     # ArubaOS `show version` prints no 'System Name' line; the hostname only
     # shows up in the "(host) #" prompt, so identify must read it from there.
     from transports import cli_io
@@ -316,6 +318,8 @@ def test_ssh_identify_falls_back_to_prompt_hostname(monkeypatch):
     class _Sess:
         def __init__(self, dev, command_timeout=None):
             self._last_prompt = ""
+            assert dev["_password_only"] is password_evidence
+            self.password_verified = verified and password_evidence
 
         async def connect(self):
             self._last_prompt = "(MIPBE-SSPLM-N31-VPNC1) #"
@@ -328,8 +332,25 @@ def test_ssh_identify_falls_back_to_prompt_hostname(monkeypatch):
 
     monkeypatch.setattr(cli_io, "CliSession", _Sess)
     info = run(nw_scanner._ssh_identify("172.21.2.3", 22,
-                                        {"username": "u", "password": "p"}, 5.0))
+                                        {"username": "u", "password": "p",
+                                         "password_evidence": password_evidence}, 5.0))
     assert info["hostname"] == "MIPBE-SSPLM-N31-VPNC1"
+    assert info["password_verified"] is (verified and password_evidence)
+
+
+@pytest.mark.parametrize("verified", [False, True, None, "true"])
+def test_scan_only_propagates_explicit_password_authentication_evidence(verified):
+    """Legacy or coerced markers cannot certify a normal scan's password."""
+    async def ssh(*args):
+        """Return the injected transport's classified, secret-free result."""
+        return {"text": "ArubaOS-CX FL.10.09 6300M", "password_verified": verified}
+
+    scanner = NwScanner(
+        [{"id": "scan1", "username": "operator", "password": "synthetic-password"}],
+        tcp_probe=make_probe({"10.0.0.1": {22}}), ssh_identify=ssh, try_snmp=False)
+    result = run(scanner.scan(["10.0.0.1"]))["identified"][0]
+    assert result["credential_id"] == "scan1"
+    assert result["password_verified"] is (verified is True)
 
 
 def test_ssh_identified_device_also_reports_snmp_result():

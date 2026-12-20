@@ -345,6 +345,7 @@ async def _ssh_identify(host: str, port: int, cred: Dict[str, Any],
         "address": host, "port": port,
         "username": cred.get("username") or cred.get("user") or "",
         "password": cred.get("password") or "",
+        "_password_only": cred.get("password_evidence") is True,
         "enable_secret": cred.get("enable_secret") or "",
         "object_type": "",  # neutral — identify from the banner
     }
@@ -386,7 +387,8 @@ async def _ssh_identify(host: str, port: int, cred: Dict[str, Any],
     if not text.strip():
         return None
     # Output plus a hostname from the banner or the prompt.
-    return {"text": text, "hostname": _hostname_from_banner(text)
+    return {"text": text, "password_verified": getattr(session, "password_verified", False) is True,
+            "hostname": _hostname_from_banner(text)
             or cli_io._hostname_from_prompt(getattr(session, "_last_prompt", ""))}
 
 
@@ -599,6 +601,7 @@ class NwScanner:
                 # Identified: record it, check SNMP too, and finish.
                 if ot:
                     result.update(object_type=ot, method="ssh",
+                                  password_verified=info.get("password_verified") is True,
                                   credential=cred.get("name") or cred.get("id"),
                                   credential_id=cred.get("id"),
                                   hostname=info.get("hostname") or result["hostname"],
