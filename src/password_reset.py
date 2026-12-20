@@ -139,7 +139,7 @@ async def _channel(connection):
     return cli
 
 
-async def reset(device, candidates):
+async def reset(device, candidates, on_attempt=None):
     """Reset an existing Aruba account and verify a fresh login before recording success.
 
     Supports SSH-managed CX accounts and an explicitly named AOS-S manager.
@@ -180,7 +180,12 @@ async def reset(device, candidates):
     connection, cli, changed, baseline, persisted = None, None, False, None, False
     already_current = False
     try:
+        from credential_check import ssh_endpoint
+        address, port = ssh_endpoint(device)
+        device = {**device, "address": address, "port": port}
         # A repeated request never rewrites an already accepted latest password.
+        if on_attempt is not None:
+            on_attempt()
         try:
             connection = await _connect(device, username, new, pin)
         except asyncssh.PermissionDenied:
@@ -259,7 +264,9 @@ async def reset(device, candidates):
                       "SSH reset requires local-only AAA authentication",
                       "Existing local account configuration not identified"}
                   else "Reset refused or unavailable; check host pin, account, connectivity and saved configuration")
-        return {"status": "ERROR", "message": reason}
+        code = ("authentication_refused" if isinstance(error, asyncssh.PermissionDenied)
+                else "configuration_refused" if isinstance(error, ValueError) else "connection_failed")
+        return {"status": "ERROR", "message": reason, "reason_code": code}
     finally:
         if connection is not None:
             await _close(connection)

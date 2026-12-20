@@ -174,14 +174,47 @@ def test_missing_host_pin_never_connects(monkeypatch):
     assert run(audit.collect({}))["status"] == "ERROR"
 
 
+@pytest.mark.parametrize("error", [TimeoutError, OSError, asyncssh.ConnectionLost])
+def test_runtime_failure_preserves_parsed_configuration(monkeypatch, error):
+    """Failed runtime reads cannot discard already collected rules and NAT."""
+    from types import SimpleNamespace
+    monkeypatch.setenv("LM_NW_KNOWN_HOSTS", "/fixture/known_hosts")
+
+    async def closed():
+        """Close the synthetic pinned session."""
+
+    connection = SimpleNamespace(close=lambda: None, wait_closed=closed)
+
+    async def connect(*args, **kwargs):
+        """Provide the connection without accessing a device."""
+        return connection
+
+    async def command(conn, cmd):
+        """Return configuration, then fail both runtime queries."""
+        if cmd == audit._COMMANDS["configuration"]:
+            return CONFIG
+        raise error("synthetic-runtime-failure")
+
+    monkeypatch.setattr(asyncssh, "connect", connect)
+    monkeypatch.setattr(audit, "_command", command)
+    result = run(audit.collect({"address": "firewall.invalid", "username": "operator",
+                                "password": "synthetic-password"}))
+    assert result["status"] == "PARTIAL"
+    assert result["data"]["rules"] and result["data"]["nat"]
+    assert all(not row["collected"] for row in result["data"]["runtime"].values())
+    assert "synthetic-runtime-failure" not in json.dumps(result)
+
+
 def test_engine_rejects_foreign_shared_devices_and_limits_attempts(monkeypatch):
     """Read-only collection is still confined to explicitly owned inventory."""
     engine = NwEngine([{"id": "f1", "object_type": "pfsense", "tenant_id": "t1"}])
     calls = []
 
-    async def collect(device):
+    async def collect(device, on_attempt=None):
         """Record audit attempts without external calls."""
         calls.append(device)
+        if on_attempt is not None:
+            on_attempt()
         return {"status": "SUCCESS", "data": {}}
 
     monkeypatch.setattr(audit, "collect", collect)
