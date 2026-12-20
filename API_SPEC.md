@@ -104,6 +104,8 @@ bound to this spoke via `UPDATE_CONFIG`. Each device dict:
   Non-string inventory credentials and SSH debug logging are rejected before
   connecting or consuming cooldown. Definite SSH disconnection stops remaining
   runtime queries; command-specific failures may still collect independent evidence.
+  `runtime.*.collected=false` means evidence is unavailable, whether a query failed
+  or was skipped after disconnection; it does not assert that a query was attempted.
   `compliance` is always `not_assessed`: this is not packet-flow simulation,
   proof of an open service, policy scoring or a configuration-write adapter.
 

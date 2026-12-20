@@ -210,6 +210,7 @@ async def collect(device, on_attempt=None):
             known_hosts=known_hosts, login_timeout=10, **password_auth_options()), timeout=15)
         xml = await _command(connection, _COMMANDS["configuration"])
         result = await asyncio.to_thread(parse_configuration, xml)
+        # False means evidence unavailable, not a claim that the query ran or failed.
         runtime = {name: {"collected": False} for name in ("filter", "nat")}
         for name in ("filter", "nat"):
             try:
