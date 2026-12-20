@@ -475,6 +475,71 @@ def test_connect_nudges_with_cr_before_banner_read():
         "connect() must send a CR nudge before reading the banner"
 
 
+@pytest.mark.parametrize("pin", [None, "/fixture/known_hosts"])
+@pytest.mark.parametrize("debug", ["", "1"])
+def test_password_only_scan_disables_keys_and_requires_pin_for_evidence(monkeypatch, pin, debug):
+    """A successful ordinary session cannot mask a scan password with agent/key auth."""
+    import types
+    monkeypatch.setenv("LM_NW_SSH_DEBUG", debug)
+    if pin:
+        monkeypatch.setenv("LM_NW_KNOWN_HOSTS", pin)
+    else:
+        monkeypatch.delenv("LM_NW_KNOWN_HOSTS", raising=False)
+    conn = _FakeConn(_FakeProc(["switch# "]))
+    calls = []
+
+    async def connect(*args, **kwargs):
+        """Capture authentication options and provide a synthetic prompt."""
+        calls.append(kwargs)
+        return conn
+
+    monkeypatch.setitem(sys.modules, "asyncssh", types.SimpleNamespace(connect=connect))
+    session = cli_io.CliSession({"address": "switch.invalid", "username": "operator",
+                                 "password": "synthetic-password", "_password_only": True})
+    asyncio.get_event_loop().run_until_complete(session.connect())
+    assert calls[0]["client_keys"] == [] and calls[0]["agent_path"] is None
+    assert calls[0]["preferred_auth"] == "password"
+    assert session.password_verified is (bool(pin) and not bool(debug))
+
+
+@pytest.mark.parametrize("failure", ["authentication", "connection", "host_key"])
+def test_scan_preserves_key_discovery_only_after_explicit_password_refusal(monkeypatch, failure):
+    """A key-only fallback never retries the password or certifies password compliance."""
+    import types
+
+    class PermissionDenied(Exception):
+        """Represent the authentication refusal emitted by asyncssh."""
+
+    first_error = PermissionDenied() if failure == "authentication" else (
+        OSError("test connection failure") if failure == "connection" else ValueError("test host key failure"))
+    calls = []
+    conn = _FakeConn(_FakeProc(["switch# "]))
+
+    async def connect(*args, **kwargs):
+        """Reject the first connection and return a session only on the guarded fallback."""
+        calls.append(kwargs)
+        if len(calls) == 1:
+            raise first_error
+        return conn
+
+    monkeypatch.setitem(sys.modules, "asyncssh", types.SimpleNamespace(
+        connect=connect, PermissionDenied=PermissionDenied))
+    monkeypatch.setenv("LM_NW_KNOWN_HOSTS", "/fixture/known_hosts")
+    session = cli_io.CliSession({"address": "switch.invalid", "username": "operator",
+                                "password": "test-password", "_password_only": True})
+    if failure == "authentication":
+        asyncio.get_event_loop().run_until_complete(session.connect())
+        assert len(calls) == 2 and calls[1]["password"] is None
+        assert calls[1]["password_auth"] is False and calls[1]["kbdint_auth"] is False
+        assert calls[1]["preferred_auth"] == "publickey"
+        assert calls[1]["known_hosts"] == "/fixture/known_hosts"
+    else:
+        with pytest.raises(cli_io.CliError):
+            asyncio.get_event_loop().run_until_complete(session.connect())
+        assert len(calls) == 1
+    assert session.password_verified is False
+
+
 class _MuteUntilNudgedStdout:
     """Stays silent (raises the same TimeoutError an idle read raises) until the
     session has written >= ``need`` CRs, then yields the banner+prompt once.
