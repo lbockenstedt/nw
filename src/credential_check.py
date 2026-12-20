@@ -63,7 +63,8 @@ async def verify(device, candidates, on_attempt=None):
                     address, port=port,
                     username=username, password=value["password"],
                     known_hosts=known_hosts, client_keys=[], agent_path=None,
-                    preferred_auth="password", login_timeout=10),
+                    preferred_auth="password", login_timeout=10,
+                    disable_trivial_auth=True),
                 timeout=15)
         except asyncssh.PermissionDenied:
             continue

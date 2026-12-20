@@ -113,7 +113,8 @@ async def _connect(device, username, password, known_hosts):
     return await asyncio.wait_for(asyncssh.connect(
         device["address"], port=int(device.get("port") or 22), username=username,
         password=password, known_hosts=known_hosts, client_keys=[], agent_path=None,
-        preferred_auth="password", login_timeout=10), timeout=15)
+        preferred_auth="password", login_timeout=10,
+        disable_trivial_auth=True), timeout=15)
 
 
 async def _close(connection):

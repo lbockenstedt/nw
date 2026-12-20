@@ -207,7 +207,8 @@ async def collect(device, on_attempt=None):
             address, port=port,
             username=device["username"], password=device["password"],
             known_hosts=known_hosts, client_keys=[], agent_path=None,
-            preferred_auth="password", login_timeout=10), timeout=15)
+            preferred_auth="password", login_timeout=10,
+            disable_trivial_auth=True), timeout=15)
         xml = await _command(connection, _COMMANDS["configuration"])
         result = await asyncio.to_thread(parse_configuration, xml)
         runtime = {}
