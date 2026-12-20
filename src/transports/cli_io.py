@@ -106,6 +106,8 @@ class CliSession:
         self.port = int(d.get("port") or 22)
         self.username = str(d.get("username") or "").strip()
         self.password = str(d.get("password") or "")
+        self.password_only = d.get("_password_only") is True
+        self.password_verified = False
         self.enable_secret = str(d.get("enable_secret") or "")
         self.object_type = str(d.get("object_type") or "").strip()
         self.device_id = str(d.get("id") or "")
@@ -185,12 +187,29 @@ class CliSession:
         known_hosts_path = os.environ.get("LM_NW_KNOWN_HOSTS") or getattr(self, "known_hosts", None)
         if not known_hosts_path:
             logger.debug("SSH connecting to %s without pinned known_hosts (LM_NW_KNOWN_HOSTS not set)", self.host)
+        self.password_verified = False
         try:
-            self._conn = await asyncio.wait_for(
-                asyncssh.connect(self.host, port=self.port, username=self.username,
-                                 password=self.password, known_hosts=known_hosts_path,
-                                 login_timeout=10),
-                timeout=15.0)
+            # Evidence requires an actual password challenge, never a successful none/interactive login.
+            auth = {"client_keys": [], "agent_path": None, "preferred_auth": "password",
+                    "password_auth": True, "kbdint_auth": False,
+                    "disable_trivial_auth": True} if self.password_only else {}
+            try:
+                self._conn = await asyncio.wait_for(
+                    asyncssh.connect(self.host, port=self.port, username=self.username,
+                                     password=self.password, known_hosts=known_hosts_path,
+                                     login_timeout=10, **auth),
+                    timeout=15.0)
+                self.password_verified = self.password_only and bool(known_hosts_path) and not _dbg
+            except Exception as exc:
+                if not (self.password_only and isinstance(exc, getattr(asyncssh, "PermissionDenied", ()))):
+                    raise
+                # Preserve key-based discovery without a second password attempt or password evidence.
+                self._conn = await asyncio.wait_for(
+                    asyncssh.connect(self.host, port=self.port, username=self.username,
+                                     password=None, password_auth=False, kbdint_auth=False,
+                                     preferred_auth="publickey", known_hosts=known_hosts_path,
+                                     login_timeout=10),
+                    timeout=15.0)
         except (asyncio.TimeoutError, TimeoutError) as e:
             # TimeoutError often has no text, leaving operators with a blank error.
             raise CliError(

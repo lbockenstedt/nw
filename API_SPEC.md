@@ -137,6 +137,8 @@ bound to this spoke via `UPDATE_CONFIG`. Each device dict:
   supported by direct resets; source-configuration integration is deferred.
 
 ### Tenant credential verification
+When a tenant has selected a current password, the hub adds `password_evidence: true` to its `NW_SCAN` credentials. SSH identification first attempts password-only authentication and adds boolean `password_verified` evidence only with configured host pinning and SSH debug logging disabled. This attempt disables keyboard-interactive and refuses unauthenticated/trivial logins. Explicit password refusal may fall back to key-only discovery, with no second password attempt and no password evidence; connection/host-key failures never trigger that fallback. Scans without the flag retain their existing authentication behavior. Legacy replies, SNMP, key authentication and unpinned scans cannot certify a password. The hub compares its own candidate values against the tenant's selected immutable password; no password or fingerprint is returned.
+
 - `NW_VERIFY_CREDENTIAL` `{"device_id","tenant","candidates":[
   {"version":2,"credential":{"password":"..."}}]}` verifies password-only SSH
   authentication on an own-tenant device. `LM_NW_KNOWN_HOSTS` is required; SSH
