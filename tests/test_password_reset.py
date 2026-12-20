@@ -25,6 +25,26 @@ def versions():
             {"version": 1, "credential": {"username": "operator", "password": "old-test"}}]
 
 
+@pytest.mark.parametrize("error,code", [
+    (asyncssh.PermissionDenied, "authentication_refused"),
+    (TimeoutError, "connection_failed"),
+    (OSError, "connection_failed"),
+])
+def test_prechange_reset_failure_has_sanitized_reason(monkeypatch, error, code):
+    """Auth refusal and unavailable transport remain Unknown but are distinguishable."""
+    monkeypatch.setenv("LM_NW_KNOWN_HOSTS", "/fixture/known_hosts")
+    monkeypatch.delenv("LM_NW_SSH_DEBUG", raising=False)
+
+    async def connect(*args):
+        """Fail before any device configuration can change."""
+        raise error("private-device-output")
+
+    monkeypatch.setattr(reset, "_connect", connect)
+    result = run(reset.reset(device(), versions()))
+    assert result["status"] == "ERROR" and result["reason_code"] == code
+    assert "private-device-output" not in str(result)
+
+
 @pytest.fixture
 def fixture(monkeypatch):
     """Simulate a switch retaining an authenticated recovery session."""

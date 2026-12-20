@@ -98,7 +98,9 @@ bound to this spoke via `UPDATE_CONFIG`. Each device dict:
 - Returns `SUCCESS` when configuration and runtime reads succeed, `PARTIAL`
   when runtime evidence is unavailable, and `ERROR` on failed authentication,
   malformed/oversized configuration, missing pins or timeout. Configuration and
-  expanded evidence are capped at 2 MiB; attempts have a five-minute cooldown.
+  expanded evidence are capped at 2 MiB; actual SSH attempts have a five-minute cooldown.
+  Missing pins or credentials do not consume it. Runtime timeouts and connection errors
+  return `PARTIAL` with the parsed configuration, not an empty or failed audit.
   `compliance` is always `not_assessed`: this is not packet-flow simulation,
   proof of an open service, policy scoring or a configuration-write adapter.
 
@@ -127,7 +129,9 @@ bound to this spoke via `UPDATE_CONFIG`. Each device dict:
   never reassigns the password or certifies a new rotation date.
 - `SUCCESS` returns `{version, changed}`. Errors attempt old-password recovery
   and return an explicit ERROR; uncertain outcomes require manual recovery.
-  The shared credential-operation cooldown is five minutes. This does not
+  Pre-change failures after candidate validation include secret-free `reason_code`: `authentication_refused`,
+  `configuration_refused` or `connection_failed`. They do not establish compliance.
+  The shared credential-operation cooldown is five minutes after an SSH attempt; invalid candidates and missing pins do not consume it. This does not
   implement generic `NW_RUN_CONFIG` or scheduled rotations.
   Central configuration-management/template-controlled passwords are not
   supported by direct resets; source-configuration integration is deferred.
