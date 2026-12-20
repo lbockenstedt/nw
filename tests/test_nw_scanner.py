@@ -150,7 +150,7 @@ def test_scan_ssh_identifies_switch():
     assert dev["address"] == "10.0.0.1"
     assert dev["object_type"] == "cx_switch"
     assert dev["method"] == "ssh"
-    assert dev["credential"] == "primary"
+    assert dev["credential"] == "primary (password unverified)"
     assert 22 in dev["open_ports"]
 
 
@@ -231,7 +231,7 @@ def test_scan_credential_selection():
     )
     res = run(scanner.scan(["10.0.0.5"]))
     dev = res["identified"][0]
-    assert dev["credential"] == "good"
+    assert dev["credential"] == "good (password unverified)"
     assert dev["hostname"] == "core-sw"
 
 
@@ -351,6 +351,23 @@ def test_scan_only_propagates_explicit_password_authentication_evidence(verified
     result = run(scanner.scan(["10.0.0.1"]))["identified"][0]
     assert result["credential_id"] == "scan1"
     assert result["password_verified"] is (verified is True)
+    assert ("password unverified" in result["credential"]) is (verified is not True)
+
+
+def test_non_password_discovery_keeps_candidate_id_without_password_attribution():
+    """A key/none fallback identifies the device without naming a password as accepted."""
+    async def ssh(*args):
+        """Return transport-confirmed non-password discovery."""
+        return {"text": "ArubaOS-CX 6300", "password_verified": False,
+                "authentication": "non_password"}
+
+    scanner = NwScanner(
+        [{"id": "scan1", "name": "Not accepted password", "username": "operator", "password": "synthetic"}],
+        tcp_probe=make_probe({"10.0.0.1": {22}}), ssh_identify=ssh, try_snmp=False)
+    result = run(scanner.scan(["10.0.0.1"]))["identified"][0]
+    assert result["credential_id"] == "scan1" and result["authentication"] == "non_password"
+    assert result["credential"] == "Non-password SSH authentication" and result["password_verified"] is False
+    assert "Not accepted password" not in str(result)
 
 
 def test_ssh_identified_device_also_reports_snmp_result():

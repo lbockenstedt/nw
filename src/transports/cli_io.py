@@ -108,6 +108,7 @@ class CliSession:
         self.password = str(d.get("password") or "")
         self.password_only = d.get("_password_only") is True
         self.password_verified = False
+        self.authentication = "unknown"
         self.enable_secret = str(d.get("enable_secret") or "")
         self.object_type = str(d.get("object_type") or "").strip()
         self.device_id = str(d.get("id") or "")
@@ -188,11 +189,11 @@ class CliSession:
         if not known_hosts_path:
             logger.debug("SSH connecting to %s without pinned known_hosts (LM_NW_KNOWN_HOSTS not set)", self.host)
         self.password_verified = False
+        self.authentication = "unknown"
         try:
             # Evidence requires an actual password challenge, never a successful none/interactive login.
-            auth = {"client_keys": [], "agent_path": None, "preferred_auth": "password",
-                    "password_auth": True, "kbdint_auth": False,
-                    "disable_trivial_auth": True} if self.password_only else {}
+            from credential_check import password_auth_options
+            auth = password_auth_options() if self.password_only else {}
             try:
                 self._conn = await asyncio.wait_for(
                     asyncssh.connect(self.host, port=self.port, username=self.username,
@@ -200,6 +201,7 @@ class CliSession:
                                      login_timeout=10, **auth),
                     timeout=15.0)
                 self.password_verified = self.password_only and bool(known_hosts_path) and not _dbg
+                self.authentication = "password" if self.password_only else "unknown"
             except Exception as exc:
                 if not (self.password_only and isinstance(exc, getattr(asyncssh, "PermissionDenied", ()))):
                     raise
@@ -210,6 +212,7 @@ class CliSession:
                                      preferred_auth="publickey", known_hosts=known_hosts_path,
                                      login_timeout=10),
                     timeout=15.0)
+                self.authentication = "non_password"
         except (asyncio.TimeoutError, TimeoutError) as e:
             # TimeoutError often has no text, leaving operators with a blank error.
             raise CliError(

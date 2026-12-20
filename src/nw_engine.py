@@ -1077,10 +1077,12 @@ class NwEngine:
         """Resolve explicit own-tenant operations consistently, never through shared visibility."""
         if not isinstance(tenant, str) or not tenant.strip():
             return None
-        device = self._get_device(device_id)
-        assigned = device.get("tenant_id") if device else None
-        return device if (isinstance(assigned, str)
-                          and assigned.strip().casefold() == tenant.strip().casefold()) else None
+        matches = [device for device in self.devices if device.get("id") == device_id
+                   and isinstance(device.get("tenant_id"), str)
+                   and device["tenant_id"].strip().casefold() == tenant.strip().casefold()]
+        if len(matches) > 1:
+            logger.warning("Ambiguous own-tenant Compliance device ID; refusing operation")
+        return matches[0] if len(matches) == 1 else None
 
     def _get_device(self, device_id: str,
                     tenant: Optional[str] = None) -> Optional[Dict[str, Any]]:
