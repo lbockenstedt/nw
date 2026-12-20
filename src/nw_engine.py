@@ -996,46 +996,44 @@ class NwEngine:
         """Collect read-only pfSense evidence only from an own-tenant device."""
         from pfsense_audit import collect
         async with self._firewall_audit_lock:
-            device = self._get_device(device_id, tenant)
-            if (not tenant or device is None or device.get("object_type") != "pfsense"
-                    or device.get("tenant_id") != tenant):
+            device = self._own_tenant_device(device_id, tenant)
+            if device is None or device.get("object_type") != "pfsense":
                 return _err("own-tenant pfSense device not found")
             now = time.monotonic()
             if now - self._firewall_audited_at.get(device_id, float("-inf")) < 300:
                 return _err("wait five minutes between firewall audits")
-            self._firewall_audited_at[device_id] = now
             try:
-                return await asyncio.wait_for(collect(copy.deepcopy(device)), timeout=65)
+                return await asyncio.wait_for(collect(copy.deepcopy(device), on_attempt=lambda:
+                    self._firewall_audited_at.__setitem__(device_id, time.monotonic())), timeout=65)
             except TimeoutError:
                 return _err("firewall audit timed out; evidence is unknown")
 
     async def verify_credential(self, device_id, tenant, candidates):
         """Verify an own-tenant device password with a five-minute cooldown."""
         from credential_check import verify
-        device = self._get_device(device_id, tenant)
-        if (not tenant or device is None
-                or str(device.get("tenant_id", "")).strip().lower() != str(tenant).strip().lower()):
-            return _err("own-tenant device not found")
         async with self._credential_check_lock:
+            device = self._own_tenant_device(device_id, tenant)
+            if device is None:
+                return _err("own-tenant device not found")
             now = time.monotonic()
             if now - self._credential_checked_at.get(device_id, float("-inf")) < 300:
                 return _err("wait five minutes between credential checks")
-            self._credential_checked_at[device_id] = now
-            return await verify(device, candidates)
+            return await verify(copy.deepcopy(device), candidates, on_attempt=lambda:
+                self._credential_checked_at.__setitem__(device_id, time.monotonic()))
 
     async def reset_credential(self, device_id, tenant, candidates):
         """Apply a supported own-tenant reset using the same login-attempt cooldown."""
         from password_reset import reset
         async with self._credential_check_lock:
-            device = self._get_device(device_id, tenant)
-            if not tenant or device is None or device.get("tenant_id") != tenant:
+            device = self._own_tenant_device(device_id, tenant)
+            if device is None:
                 return _err("own-tenant device not found")
             now = time.monotonic()
             if now - self._credential_checked_at.get(device_id, float("-inf")) < 300:
                 return _err("wait five minutes between credential operations")
-            self._credential_checked_at[device_id] = now
             try:
-                return await asyncio.wait_for(reset(copy.deepcopy(device), candidates), timeout=180)
+                return await asyncio.wait_for(reset(copy.deepcopy(device), candidates, on_attempt=lambda:
+                    self._credential_checked_at.__setitem__(device_id, time.monotonic())), timeout=180)
             except TimeoutError:
                 return _err("reset outcome unknown; manual recovery required using retained vault versions")
 
@@ -1074,6 +1072,15 @@ class NwEngine:
         dt = (device or {}).get("tenant_id", "")
         return dt == tenant or (bool(self.shared_tenant_id)
                                 and dt == self.shared_tenant_id)
+
+    def _own_tenant_device(self, device_id, tenant):
+        """Resolve explicit own-tenant operations consistently, never through shared visibility."""
+        if not isinstance(tenant, str) or not tenant.strip():
+            return None
+        device = self._get_device(device_id)
+        assigned = device.get("tenant_id") if device else None
+        return device if (isinstance(assigned, str)
+                          and assigned.strip().casefold() == tenant.strip().casefold()) else None
 
     def _get_device(self, device_id: str,
                     tenant: Optional[str] = None) -> Optional[Dict[str, Any]]:
