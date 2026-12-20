@@ -3,7 +3,7 @@ fastapi
 uvicorn[standard]
 websockets
 httpx
-asyncssh
+asyncssh>=2.24.2
 # pysnmp 7.x (NOT the abandoned pysnmp-lextudio fork, which is a deprecation
 # stub whose pysnmp.hlapi holds only asyncio/). src/transports/snmp_io.py was
 # ported to the v1arch asyncio API in nw#103; 7.x accepts pyasn1 0.6.4, which

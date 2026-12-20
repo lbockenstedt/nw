@@ -388,6 +388,7 @@ async def _ssh_identify(host: str, port: int, cred: Dict[str, Any],
         return None
     # Output plus a hostname from the banner or the prompt.
     return {"text": text, "password_verified": getattr(session, "password_verified", False) is True,
+            "authentication": getattr(session, "authentication", "unknown"),
             "hostname": _hostname_from_banner(text)
             or cli_io._hostname_from_prompt(getattr(session, "_last_prompt", ""))}
 
@@ -602,7 +603,12 @@ class NwScanner:
                 if ot:
                     result.update(object_type=ot, method="ssh",
                                   password_verified=info.get("password_verified") is True,
-                                  credential=cred.get("name") or cred.get("id"),
+                                  authentication=info.get("authentication", "unknown"),
+                                  credential=("Non-password SSH authentication"
+                                              if info.get("authentication") == "non_password"
+                                              else (cred.get("name") or "SSH credential")
+                                              + ("" if info.get("password_verified") is True
+                                                 else " (password unverified)")),
                                   credential_id=cred.get("id"),
                                   hostname=info.get("hostname") or result["hostname"],
                                   os=_os_from_banner(banner))

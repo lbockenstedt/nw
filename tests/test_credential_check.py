@@ -48,6 +48,8 @@ def test_password_only_and_connection_closed(monkeypatch):
     assert len(calls) == 1 and closed == [True]
     assert calls[0]["preferred_auth"] == "password"
     assert calls[0]["client_keys"] == [] and calls[0]["agent_path"] is None
+    assert calls[0]["password_auth"] is True and calls[0]["kbdint_auth"] is False
+    assert calls[0]["disable_trivial_auth"] is True
     assert "new-test" not in str(result)
 
 
@@ -111,6 +113,110 @@ def test_engine_own_tenant_and_cooldown(monkeypatch):
     assert run(engine.verify_credential("d1", "t1", candidates()))["status"] == "SUCCESS"
     assert run(engine.verify_credential("d1", "t1", candidates()))["status"] == "ERROR"
     assert len(calls) == 1
+
+
+@pytest.mark.parametrize("operation", ["verify_credential", "reset_credential", "audit_firewall"])
+@pytest.mark.parametrize("duplicate", ["foreign_first", "foreign_last", "same_tenant"])
+def test_compliance_device_lookup_resolves_owner_and_refuses_ambiguity(monkeypatch, operation, duplicate):
+    """A foreign duplicate cannot hide the owner; ambiguous own records never reach SSH."""
+    import password_reset
+    import pfsense_audit
+    import nw_engine
+    diagnostics = []
+    monkeypatch.setattr(nw_engine.logger, "warning", lambda message: diagnostics.append(message))
+    owned = {"id": "d1", "tenant_id": "t1", "object_type": "pfsense"}
+    other = {**owned, "tenant_id": " T1 " if duplicate == "same_tenant" else "t2"}
+    devices = [other, owned] if duplicate == "foreign_first" else [owned, other]
+    engine, calls = NwEngine(devices), []
+
+    async def result(device, *args, on_attempt=None):
+        """Record only the explicitly authorized record."""
+        calls.append(device)
+        return {"status": "SUCCESS"}
+
+    module, method = ((pfsense_audit, "collect") if operation == "audit_firewall" else
+                      (password_reset, "reset") if operation == "reset_credential" else
+                      (credential_check, "verify"))
+    monkeypatch.setattr(module, method, result)
+    args = () if operation == "audit_firewall" else (candidates(),)
+    response = run(getattr(engine, operation)("d1", " T1 ", *args))
+    if duplicate == "same_tenant":
+        assert response["status"] == "ERROR" and not calls
+        assert diagnostics == ["Ambiguous own-tenant Compliance device ID; refusing operation"]
+        assert not engine._credential_checked_at and not engine._firewall_audited_at
+    else:
+        assert response["status"] == "SUCCESS" and calls == [owned]
+
+
+@pytest.mark.parametrize("operation", ["verify", "reset_connect", "audit"])
+@pytest.mark.parametrize("method", ["password", "none", "keyboard-interactive"])
+def test_password_helpers_require_real_pinned_password_challenge(monkeypatch, tmp_path, operation, method):
+    """All verifier, reset/recovery and firewall paths reject successful trivial authentication."""
+    import password_reset
+    import pfsense_audit
+    from test_pfsense_audit import CONFIG
+
+    class Server(asyncssh.SSHServer):
+        """Offer only the chosen synthetic authentication method."""
+        def begin_auth(self, username):
+            """Model an unsecured server without an authentication challenge."""
+            return method != "none"
+
+        def password_auth_supported(self):
+            """Offer only the explicit password method."""
+            return method == "password"
+
+        def validate_password(self, username, password):
+            """Validate the fixture account and supplied secret."""
+            return username == "operator" and password == "synthetic-password"
+
+        def kbdint_auth_supported(self):
+            """Offer interactive auth on the interactive-only fixture."""
+            return method == "keyboard-interactive"
+
+        def get_kbdint_challenge(self, username, lang, submethods):
+            """Provide a password-like prompt which cannot certify password auth."""
+            return "", "", "", [("Password: ", False)]
+
+        def validate_kbdint_response(self, username, responses):
+            """Accept only the synthetic challenge response."""
+            return responses == ["synthetic-password"]
+
+    async def process(proc):
+        """Serve only the audit's fixed read commands."""
+        if proc.command == pfsense_audit._COMMANDS["configuration"]:
+            proc.stdout.write(CONFIG)
+        proc.exit(0)
+
+    async def exercise():
+        """Pin a local server, execute the production helper and close every socket."""
+        key = asyncssh.generate_private_key("ssh-ed25519")
+        server = await asyncssh.create_server(Server, "127.0.0.1", 0,
+                                              server_host_keys=[key], process_factory=process)
+        pin = tmp_path / "known_hosts"
+        pin.write_text(f"[127.0.0.1]:{server.get_port()} {key.export_public_key().decode()}")
+        monkeypatch.setenv("LM_NW_KNOWN_HOSTS", str(pin))
+        monkeypatch.delenv("LM_NW_SSH_DEBUG", raising=False)
+        device = {"address": "127.0.0.1", "port": server.get_port(), "username": "operator",
+                  "password": "synthetic-password"}
+        try:
+            if operation == "reset_connect":
+                if method == "password":
+                    connection = await password_reset._connect(device, "operator", device["password"], str(pin))
+                    await password_reset._close(connection)
+                else:
+                    with pytest.raises(asyncssh.PermissionDenied):
+                        await password_reset._connect(device, "operator", device["password"], str(pin))
+            else:
+                response = (await pfsense_audit.collect(device) if operation == "audit" else
+                            await credential_check.verify(device, [{"version": 1, "credential": device}]))
+                assert response["status"] == ("SUCCESS" if method == "password" else "ERROR")
+                assert "synthetic-password" not in str(response) and "DO-NOT-RETURN" not in str(response)
+        finally:
+            server.close()
+            await server.wait_closed()
+
+    run(exercise())
 
 
 @pytest.mark.parametrize("change", ["ascending", "duplicate", "boolean", "invalid_previous"])

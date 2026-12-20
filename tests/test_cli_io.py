@@ -540,10 +540,11 @@ def test_scan_preserves_key_discovery_only_after_explicit_password_refusal(monke
     assert session.password_verified is False
 
 
-@pytest.mark.parametrize("method", ["password", "none", "keyboard-interactive"])
+@pytest.mark.parametrize("method", ["password", "none", "keyboard-interactive", "publickey"])
 def test_scan_evidence_requires_real_password_authentication(monkeypatch, tmp_path, method):
     """A real SSH handshake must not certify none or keyboard-interactive authentication."""
     import asyncssh
+    client_key = asyncssh.generate_private_key("ssh-ed25519")
 
     class Server(asyncssh.SSHServer):
         """Offer exactly the authentication method selected for this device."""
@@ -559,6 +560,14 @@ def test_scan_evidence_requires_real_password_authentication(monkeypatch, tmp_pa
         def validate_password(self, username, password):
             """Check the synthetic password rather than accepting every login."""
             return username == "operator" and password == "synthetic-password"
+
+        def public_key_auth_supported(self):
+            """Allow only the generated key on the key-only fixture."""
+            return method == "publickey"
+
+        def validate_public_key(self, username, key):
+            """Accept the fixture key, never the supplied password candidate."""
+            return username == "operator" and key == client_key.convert_to_public()
 
         def kbdint_auth_supported(self):
             """Model a device which accepts only an interactive challenge."""
@@ -588,6 +597,8 @@ def test_scan_evidence_requires_real_password_authentication(monkeypatch, tmp_pa
         async def connect(*args, **kwargs):
             """Return a fake terminal only after real authentication has succeeded."""
             calls.append(kwargs)
+            if method == "publickey" and kwargs.get("password") is None:
+                kwargs = {**kwargs, "client_keys": [client_key], "agent_path": None}
             async with real_connect(*args, **kwargs):
                 return _FakeConn(_FakeProc(["switch# "]))
 
@@ -602,6 +613,8 @@ def test_scan_evidence_requires_real_password_authentication(monkeypatch, tmp_pa
             else:
                 await session.connect()
             assert session.password_verified is (method == "password")
+            assert session.authentication == ("password" if method == "password" else
+                                              "non_password" if method in ("none", "publickey") else "unknown")
             assert len(calls) == (1 if method == "password" else 2)
             if len(calls) == 2:
                 assert calls[1]["password"] is None
