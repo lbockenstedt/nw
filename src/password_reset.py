@@ -110,10 +110,11 @@ def _same_except_password(before, after, username, family="cx_switch"):
 async def _connect(device, username, password, known_hosts):
     """Authenticate by password only against the explicitly pinned SSH identity."""
     import asyncssh
+    from credential_check import password_auth_options
     return await asyncio.wait_for(asyncssh.connect(
         device["address"], port=int(device.get("port") or 22), username=username,
-        password=password, known_hosts=known_hosts, client_keys=[], agent_path=None,
-        preferred_auth="password", login_timeout=10), timeout=15)
+        password=password, known_hosts=known_hosts,
+        login_timeout=10, **password_auth_options()), timeout=15)
 
 
 async def _close(connection):
@@ -177,12 +178,16 @@ async def reset(device, candidates, on_attempt=None):
                    or any(not minimum_character <= ord(c) <= 126 for c in p) for p in (new, old))
             or new == old or not isinstance(latest.get("version"), int)):
         return {"status": "ERROR", "message": "Preserve the local account; use supported distinct printable-ASCII passwords (AOS-S: no spaces)"}
+    from credential_check import ssh_endpoint
+    try:
+        address, port = ssh_endpoint(device)
+    except ValueError:
+        return {"status": "ERROR", "message": "A valid SSH address and port are required",
+                "reason_code": "invalid_endpoint"}
+    device = {**device, "address": address, "port": port}
     connection, cli, changed, baseline, persisted = None, None, False, None, False
     already_current = False
     try:
-        from credential_check import ssh_endpoint
-        address, port = ssh_endpoint(device)
-        device = {**device, "address": address, "port": port}
         # A repeated request never rewrites an already accepted latest password.
         if on_attempt is not None:
             on_attempt()
@@ -233,6 +238,8 @@ async def reset(device, candidates, on_attempt=None):
             raise ValueError("Saved password configuration not verified")
         return {"status": "SUCCESS", "data": {"version": latest["version"], "changed": True}}
     except (ValueError, TimeoutError, OSError, asyncssh.Error, asyncio.CancelledError) as error:
+        if isinstance(error, asyncio.CancelledError) and not changed:
+            raise
         # A deadline must attempt bounded recovery, not abandon a changed password.
         if changed and cli is not None:
             try:
@@ -255,9 +262,11 @@ async def reset(device, candidates, on_attempt=None):
                         raise ValueError("Recovery persistence not verified")
                 verified = await _connect(device, username, old, pin)
                 await _close(verified)
-                return {"status": "ERROR", "message": "Reset failed; previous password restored and verified"}
+                return {"status": "ERROR", "message": "Reset failed; previous password restored and verified",
+                        **({"reason_code": "cancelled_recovered"} if isinstance(error, asyncio.CancelledError) else {})}
             except (ValueError, TimeoutError, OSError, asyncssh.Error):
-                return {"status": "ERROR", "message": "Reset outcome unknown; manual recovery required using retained vault versions"}
+                return {"status": "ERROR", "message": "Reset outcome unknown; manual recovery required using retained vault versions",
+                        **({"reason_code": "cancelled_uncertain"} if isinstance(error, asyncio.CancelledError) else {})}
         reason = (str(error)
                   if isinstance(error, ValueError) and str(error) in {
                       "AOS-S requires include-credentials already enabled in running and startup configuration",

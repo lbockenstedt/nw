@@ -191,11 +191,12 @@ async def _command(connection, command):
 async def collect(device, on_attempt=None):
     """Use pinned, password-only SSH; return only projected JSON audit evidence."""
     import asyncssh
-    from credential_check import ssh_endpoint
+    from credential_check import password_auth_options, ssh_endpoint
     known_hosts = os.environ.get("LM_NW_KNOWN_HOSTS")
-    if not known_hosts:
-        return {"status": "ERROR", "message": "Configure LM_NW_KNOWN_HOSTS before firewall audits"}
-    if not device.get("username") or not device.get("password"):
+    if not known_hosts or os.environ.get("LM_NW_SSH_DEBUG"):
+        return {"status": "ERROR", "message": "A pinned SSH host and disabled SSH debug logging are required"}
+    if (not isinstance(device.get("username"), str) or not device["username"].strip()
+            or not isinstance(device.get("password"), str) or not device["password"]):
         return {"status": "ERROR", "message": "A vault-backed SSH username and password are required"}
     connection = None
     try:
@@ -206,18 +207,21 @@ async def collect(device, on_attempt=None):
         connection = await asyncio.wait_for(asyncssh.connect(
             address, port=port,
             username=device["username"], password=device["password"],
-            known_hosts=known_hosts, client_keys=[], agent_path=None,
-            preferred_auth="password", login_timeout=10), timeout=15)
+            known_hosts=known_hosts, login_timeout=10, **password_auth_options()), timeout=15)
         xml = await _command(connection, _COMMANDS["configuration"])
         result = await asyncio.to_thread(parse_configuration, xml)
-        runtime = {}
+        runtime = {name: {"collected": False} for name in ("filter", "nat")}
         for name in ("filter", "nat"):
             try:
                 text = await _command(connection, _COMMANDS[name])
                 runtime[name] = {"collected": True, "lines": len(text.splitlines()),
                                  "sha256": hashlib.sha256(text.encode()).hexdigest()}
-            except (ValueError, TimeoutError, OSError, asyncssh.Error):
-                runtime[name] = {"collected": False}
+            except (ValueError, TimeoutError):
+                continue
+            except (OSError, asyncssh.DisconnectError):
+                break
+            except asyncssh.Error:
+                continue
         result.update(collected_at=int(time.time()), runtime=runtime)
         partial = any(not evidence["collected"] for evidence in runtime.values())
         if partial:

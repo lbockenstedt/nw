@@ -101,6 +101,9 @@ bound to this spoke via `UPDATE_CONFIG`. Each device dict:
   expanded evidence are capped at 2 MiB; actual SSH attempts have a five-minute cooldown.
   Missing pins or credentials do not consume it. Runtime timeouts and connection errors
   return `PARTIAL` with the parsed configuration, not an empty or failed audit.
+  Non-string inventory credentials and SSH debug logging are rejected before
+  connecting or consuming cooldown. Definite SSH disconnection stops remaining
+  runtime queries; command-specific failures may still collect independent evidence.
   `compliance` is always `not_assessed`: this is not packet-flow simulation,
   proof of an open service, policy scoring or a configuration-write adapter.
 
@@ -130,7 +133,9 @@ bound to this spoke via `UPDATE_CONFIG`. Each device dict:
 - `SUCCESS` returns `{version, changed}`. Errors attempt old-password recovery
   and return an explicit ERROR; uncertain outcomes require manual recovery.
   Pre-change failures after candidate validation include secret-free `reason_code`: `authentication_refused`,
-  `configuration_refused` or `connection_failed`. They do not establish compliance.
+  `configuration_refused`, `invalid_endpoint` or `connection_failed`. They do not establish compliance.
+  Cancellation before a password write propagates; after a write it attempts bounded
+  recovery and returns `cancelled_recovered` or `cancelled_uncertain`, never success.
   The shared credential-operation cooldown is five minutes after an SSH attempt; invalid candidates and missing pins do not consume it. This does not
   implement generic `NW_RUN_CONFIG` or scheduled rotations.
   Central configuration-management/template-controlled passwords are not
@@ -138,6 +143,22 @@ bound to this spoke via `UPDATE_CONFIG`. Each device dict:
 
 ### Tenant credential verification
 When a tenant has selected a current password, the hub adds `password_evidence: true` to its `NW_SCAN` credentials. SSH identification first attempts password-only authentication and adds boolean `password_verified` evidence only with configured host pinning and SSH debug logging disabled. This attempt disables keyboard-interactive and refuses unauthenticated/trivial logins. Explicit password refusal may fall back to key-only discovery, with no second password attempt and no password evidence; connection/host-key failures never trigger that fallback. Scans without the flag retain their existing authentication behavior. Legacy replies, SNMP, key authentication and unpinned scans cannot certify a password. The hub compares its own candidate values against the tenant's selected immutable password; no password or fingerprint is returned.
+
+SSH discovery adds `authentication`: `password` for a successful explicit
+password-only attempt, `non_password` for discovery with no password supplied,
+or `unknown` for legacy negotiation. This is separate from trusted
+`password_verified` evidence. Non-password discovery does not name a password
+candidate as accepted; unknown or unpinned password labels say "password unverified".
+`credential_id` remains the candidate identifier for backward-compatible discovery.
+
+The supported AsyncSSH floor is 2.24.2, validated with real pinned password,
+none and interactive handshakes on Python 3.11 and including upstream's newer
+authentication/security fixes. `disable_trivial_auth` first appears in the
+official v2.7.1 source (absent from v2.7.0); that historical feature minimum is
+not the supported security baseline. All password-only verifier,
+reset/recovery and firewall-audit connections reject trivial authentication
+and disable keys and keyboard-interactive authentication. Duplicate own-tenant inventory IDs fail
+closed with a diagnostic; a foreign duplicate never shadows an unambiguous owner.
 
 - `NW_VERIFY_CREDENTIAL` `{"device_id","tenant","candidates":[
   {"version":2,"credential":{"password":"..."}}]}` verifies password-only SSH
