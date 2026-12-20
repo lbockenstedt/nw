@@ -189,7 +189,10 @@ class CliSession:
             logger.debug("SSH connecting to %s without pinned known_hosts (LM_NW_KNOWN_HOSTS not set)", self.host)
         self.password_verified = False
         try:
-            auth = {"client_keys": [], "agent_path": None, "preferred_auth": "password"} if self.password_only else {}
+            # Evidence requires an actual password challenge, never a successful none/interactive login.
+            auth = {"client_keys": [], "agent_path": None, "preferred_auth": "password",
+                    "password_auth": True, "kbdint_auth": False,
+                    "disable_trivial_auth": True} if self.password_only else {}
             try:
                 self._conn = await asyncio.wait_for(
                     asyncssh.connect(self.host, port=self.port, username=self.username,

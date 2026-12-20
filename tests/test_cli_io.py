@@ -540,6 +540,78 @@ def test_scan_preserves_key_discovery_only_after_explicit_password_refusal(monke
     assert session.password_verified is False
 
 
+@pytest.mark.parametrize("method", ["password", "none", "keyboard-interactive"])
+def test_scan_evidence_requires_real_password_authentication(monkeypatch, tmp_path, method):
+    """A real SSH handshake must not certify none or keyboard-interactive authentication."""
+    import asyncssh
+
+    class Server(asyncssh.SSHServer):
+        """Offer exactly the authentication method selected for this device."""
+
+        def begin_auth(self, username):
+            """An unsecured device accepts the none method without a challenge."""
+            return method != "none"
+
+        def password_auth_supported(self):
+            """Only the password device accepts the supplied password method."""
+            return method == "password"
+
+        def validate_password(self, username, password):
+            """Check the synthetic password rather than accepting every login."""
+            return username == "operator" and password == "synthetic-password"
+
+        def kbdint_auth_supported(self):
+            """Model a device which accepts only an interactive challenge."""
+            return method == "keyboard-interactive"
+
+        def get_kbdint_challenge(self, username, lang, submethods):
+            """Offer a password-like prompt which cannot certify password authentication."""
+            return "", "", "", [("Password: ", False)]
+
+        def validate_kbdint_response(self, username, responses):
+            """Accept the challenge response on the interactive-only device."""
+            return responses == ["synthetic-password"]
+
+    async def exercise():
+        """Authenticate against a pinned local server through the production scan session."""
+        # Use a real handshake but retain the existing fake terminal after authentication.
+        key = asyncssh.generate_private_key("ssh-ed25519")
+        server = await asyncssh.create_server(Server, "127.0.0.1", 0, server_host_keys=[key])
+        port = server.get_port()
+        pin = tmp_path / "known_hosts"
+        pin.write_text(f"[127.0.0.1]:{port} {key.export_public_key().decode()}")
+        monkeypatch.setenv("LM_NW_KNOWN_HOSTS", str(pin))
+        monkeypatch.delenv("LM_NW_SSH_DEBUG", raising=False)
+        real_connect = asyncssh.connect
+        calls = []
+
+        async def connect(*args, **kwargs):
+            """Return a fake terminal only after real authentication has succeeded."""
+            calls.append(kwargs)
+            async with real_connect(*args, **kwargs):
+                return _FakeConn(_FakeProc(["switch# "]))
+
+        monkeypatch.setattr(asyncssh, "connect", connect)
+        session = cli_io.CliSession({"address": "127.0.0.1", "port": port, "username": "operator",
+                                    "password": "synthetic-password", "_password_only": True})
+        try:
+            # Interactive-only authentication is refused on both the proof and discovery attempts.
+            if method == "keyboard-interactive":
+                with pytest.raises(cli_io.CliError):
+                    await session.connect()
+            else:
+                await session.connect()
+            assert session.password_verified is (method == "password")
+            assert len(calls) == (1 if method == "password" else 2)
+            if len(calls) == 2:
+                assert calls[1]["password"] is None
+        finally:
+            server.close()
+            await server.wait_closed()
+
+    asyncio.get_event_loop().run_until_complete(exercise())
+
+
 class _MuteUntilNudgedStdout:
     """Stays silent (raises the same TimeoutError an idle read raises) until the
     session has written >= ``need`` CRs, then yields the banner+prompt once.
