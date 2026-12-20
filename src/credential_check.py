@@ -3,6 +3,12 @@ import asyncio
 import os
 
 
+def password_auth_options():
+    """Require an actual password challenge; none, keys and interactive auth cannot certify it."""
+    return {"client_keys": [], "agent_path": None, "preferred_auth": "password",
+            "password_auth": True, "kbdint_auth": False, "disable_trivial_auth": True}
+
+
 def ssh_endpoint(device):
     """Validate shared SSH prerequisites before recording an authentication attempt."""
     address, raw_port = device.get("address"), device.get("port", 22)
@@ -29,8 +35,8 @@ async def verify(device, candidates, on_attempt=None):
     """
     import asyncssh
     known_hosts = os.environ.get("LM_NW_KNOWN_HOSTS")
-    if not known_hosts:
-        return {"status": "ERROR", "message": "Configure LM_NW_KNOWN_HOSTS before credential checks"}
+    if not known_hosts or os.environ.get("LM_NW_SSH_DEBUG"):
+        return {"status": "ERROR", "message": "A pinned SSH host and disabled SSH debug logging are required"}
     try:
         address, port = ssh_endpoint(device)
     except ValueError as error:
@@ -62,8 +68,7 @@ async def verify(device, candidates, on_attempt=None):
                 asyncssh.connect(
                     address, port=port,
                     username=username, password=value["password"],
-                    known_hosts=known_hosts, client_keys=[], agent_path=None,
-                    preferred_auth="password", login_timeout=10),
+                    known_hosts=known_hosts, login_timeout=10, **password_auth_options()),
                 timeout=15)
         except asyncssh.PermissionDenied:
             continue

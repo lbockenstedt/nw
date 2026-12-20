@@ -45,6 +45,73 @@ def test_prechange_reset_failure_has_sanitized_reason(monkeypatch, error, code):
     assert "private-device-output" not in str(result)
 
 
+@pytest.mark.parametrize("port", [True, 0, 65536, "invalid"])
+def test_invalid_inventory_endpoint_has_distinct_outcome(fixture, port):
+    """Invalid endpoints never connect, consume the callback or resemble configuration refusal."""
+    attempts = []
+    result = run(reset.reset({**device(), "port": port}, versions(), on_attempt=lambda: attempts.append(True)))
+    assert result["reason_code"] == "invalid_endpoint" and result["status"] == "ERROR"
+    assert not fixture["logins"] and not attempts
+
+
+def test_prechange_cancellation_propagates_without_configuration_writes(fixture, monkeypatch):
+    """Cancellation before any password write is not a connection-failure result."""
+    import asyncio
+
+    async def cancelled(*args):
+        """Cancel before opening an authenticated session."""
+        raise asyncio.CancelledError()
+
+    monkeypatch.setattr(reset, "_connect", cancelled)
+    with pytest.raises(asyncio.CancelledError):
+        run(reset.reset(device(), versions()))
+    assert not fixture["changes"] and not fixture["commands"]
+
+
+@pytest.mark.parametrize("boundary", ["verify", "save"])
+@pytest.mark.parametrize("recovery_fails", [False, True])
+def test_postchange_cancellation_retains_verified_or_uncertain_recovery(fixture, monkeypatch, boundary, recovery_fails):
+    """Cancellation after a write retains bounded recovery and never claims reset success."""
+    import asyncio
+    fixture["fail_recovery"] = recovery_fails
+    original_connect, original_channel = reset._connect, reset._channel
+    cancelled = []
+
+    async def connect(*args):
+        """Cancel the fresh new-password verification once."""
+        if boundary == "verify" and len(fixture["changes"]) == 1 and not cancelled:
+            cancelled.append(True)
+            raise asyncio.CancelledError()
+        return await original_connect(*args)
+
+    async def channel(connection):
+        """Cancel persistence once while preserving the original recovery session."""
+        cli = await original_channel(connection)
+        command = cli.command
+
+        async def execute(value):
+            """Only the first post-write save is interrupted."""
+            if (boundary == "save" and value == "copy running-config startup-config"
+                    and len(fixture["changes"]) == 1 and not cancelled):
+                cancelled.append(True)
+                raise asyncio.CancelledError()
+            return await command(value)
+
+        cli.command = execute
+        return cli
+
+    monkeypatch.setattr(reset, "_connect", connect)
+    monkeypatch.setattr(reset, "_channel", channel)
+    response = run(reset.reset(device(), versions()))
+    assert response["status"] == "ERROR" and cancelled
+    assert response["reason_code"] == ("cancelled_uncertain" if recovery_fails else "cancelled_recovered")
+    assert ("manual recovery required" if recovery_fails else "restored and verified") in response["message"]
+    assert fixture["password"] == "old-test"
+    if boundary == "save":
+        assert fixture["startup"] == "RESTORED"
+    assert "new-test" not in str(response) and "old-test" not in str(response)
+
+
 @pytest.fixture
 def fixture(monkeypatch):
     """Simulate a switch retaining an authenticated recovery session."""
