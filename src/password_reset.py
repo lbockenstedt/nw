@@ -283,4 +283,11 @@ async def reset(device, candidates, on_attempt=None):
         return {"status": "ERROR", "message": reason, "reason_code": code}
     finally:
         if connection is not None:
-            await _close(connection)
+            try:
+                await _close(connection)
+            except asyncio.CancelledError:
+                if not changed:
+                    raise
+                # Do not lose the device outcome after a password write.
+                return {"status": "ERROR", "reason_code": "cancelled_uncertain",
+                        "message": "Reset outcome unknown; manual recovery required using retained vault versions"}

@@ -210,6 +210,59 @@ def test_stalled_recovery_channel_has_bounded_unknown_outcome(fixture, monkeypat
     assert "old-test" not in str(result) and "new-test" not in str(result)
 
 
+@pytest.mark.parametrize("stage", ["prewrite", "success", "recovery"])
+def test_cancellation_during_final_close_preserves_postwrite_outcome(fixture, monkeypatch, stage):
+    """Final SSH cleanup must not erase a post-write cancellation outcome."""
+    import asyncio
+    original_close = reset._close
+    closes = []
+
+    async def close(connection):
+        """Cancel only the original session's final cleanup."""
+        closes.append(True)
+        if len(closes) == (1 if stage == "prewrite" else 2):
+            connection.close()
+            asyncio.current_task().cancel()
+            await asyncio.sleep(0)
+        await original_close(connection)
+
+    async def refuse_channel(connection):
+        """Fail after connecting but before a password write."""
+        raise ValueError("fixture refusal")
+
+    if stage == "prewrite":
+        monkeypatch.setattr(reset, "_channel", refuse_channel)
+    if stage == "recovery":
+        original_channel = reset._channel
+
+        async def channel(connection):
+            """Cancel the first save to enter recovery before final cleanup."""
+            cli = await original_channel(connection)
+            command = cli.command
+
+            async def execute(value):
+                """Interrupt the initial post-write save only."""
+                if value == "copy running-config startup-config" and len(fixture["changes"]) == 1:
+                    asyncio.current_task().cancel()
+                    await asyncio.sleep(0)
+                return await command(value)
+
+            cli.command = execute
+            return cli
+
+        monkeypatch.setattr(reset, "_channel", channel)
+    monkeypatch.setattr(reset, "_close", close)
+    if stage == "prewrite":
+        with pytest.raises(asyncio.CancelledError):
+            run(reset.reset(device(), versions()))
+        assert not fixture["changes"]
+    else:
+        result = run(reset.reset(device(), versions()))
+        assert result["status"] == "ERROR" and result["reason_code"] == "cancelled_uncertain"
+        assert "manual recovery required" in result["message"]
+        assert "old-test" not in str(result) and "new-test" not in str(result)
+
+
 @pytest.fixture
 def fixture(monkeypatch):
     """Simulate a switch retaining an authenticated recovery session."""
