@@ -112,6 +112,56 @@ def test_postchange_cancellation_retains_verified_or_uncertain_recovery(fixture,
     assert "new-test" not in str(response) and "old-test" not in str(response)
 
 
+@pytest.mark.parametrize("boundary", ["command", "saved_config", "reconnect"])
+def test_second_cancellation_during_recovery_reports_uncertainty(fixture, monkeypatch, boundary):
+    """Interrupted recovery reports unknown without claiming a restored password."""
+    import asyncio
+    original_connect, original_channel = reset._connect, reset._channel
+    cancelled = []
+    channels = []
+
+    async def connect(*args):
+        """Interrupt the recovery verification, not the initial login."""
+        assert args[3] == "/fixture/known_hosts"
+        if boundary == "reconnect" and len(fixture["changes"]) > 1:
+            cancelled.append("recovery")
+            asyncio.current_task().cancel()
+            await asyncio.sleep(0)
+        return await original_connect(*args)
+
+    async def channel(connection):
+        """Interrupt the first save, then a chosen recovery step."""
+        cli = await original_channel(connection)
+        channels.append(cli)
+        recovery = len(channels) > 1
+        command = cli.command
+
+        async def execute(value):
+            """Raise at both post-write cancellation boundaries."""
+            if not recovery and value == "copy running-config startup-config":
+                cancelled.append("write")
+                asyncio.current_task().cancel()
+                await asyncio.sleep(0)
+            if recovery and ((boundary == "command" and value == "configure terminal")
+                             or (boundary == "saved_config"
+                                 and value == "copy running-config startup-config")):
+                cancelled.append("recovery")
+                asyncio.current_task().cancel()
+                await asyncio.sleep(0)
+            return await command(value)
+
+        cli.command = execute
+        return cli
+
+    monkeypatch.setattr(reset, "_connect", connect)
+    monkeypatch.setattr(reset, "_channel", channel)
+    result = run(reset.reset(device(), versions()))
+    assert cancelled == ["write", "recovery"]
+    assert result["status"] == "ERROR" and result["reason_code"] == "cancelled_uncertain"
+    assert "manual recovery required" in result["message"]
+    assert "old-test" not in str(result) and "new-test" not in str(result)
+
+
 @pytest.fixture
 def fixture(monkeypatch):
     """Simulate a switch retaining an authenticated recovery session."""
