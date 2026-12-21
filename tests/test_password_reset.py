@@ -13,6 +13,8 @@ from test_credential_check import run
 
 import password_reset as reset
 
+_real_channel = reset._channel
+
 
 def device():
     """Create an explicitly SSH-managed CX fixture."""
@@ -157,6 +159,52 @@ def test_second_cancellation_during_recovery_reports_uncertainty(fixture, monkey
     monkeypatch.setattr(reset, "_channel", channel)
     result = run(reset.reset(device(), versions()))
     assert cancelled == ["write", "recovery"]
+    assert result["status"] == "ERROR" and result["reason_code"] == "cancelled_uncertain"
+    assert "manual recovery required" in result["message"]
+    assert "old-test" not in str(result) and "new-test" not in str(result)
+
+
+def test_stalled_recovery_channel_has_bounded_unknown_outcome(fixture, monkeypatch):
+    """A stalled channel open cannot prevent an explicit recovery outcome."""
+    import asyncio
+    original_channel = reset._channel
+    channels = []
+
+    async def stalled_process(**kwargs):
+        """Simulate a server that never acknowledges the recovery channel."""
+        await asyncio.Event().wait()
+
+    async def channel(connection):
+        """Interrupt the initial save and stall the recovery channel."""
+        if channels:
+            return await _real_channel(SimpleNamespace(create_process=stalled_process))
+        cli = await original_channel(connection)
+        channels.append(cli)
+        command = cli.command
+
+        async def execute(value):
+            """Cancel the first post-write persistence attempt."""
+            if value == "copy running-config startup-config":
+                asyncio.current_task().cancel()
+                await asyncio.sleep(0)
+            return await command(value)
+
+        cli.command = execute
+        return cli
+
+    async def exercise():
+        """Fail if the operation is still pending well after the test deadline."""
+        task = asyncio.create_task(reset.reset(device(), versions()))
+        done, _ = await asyncio.wait({task}, timeout=1)
+        if not done:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+            pytest.fail("recovery channel did not time out")
+        return task.result()
+
+    monkeypatch.setattr(reset, "_CHANNEL_OPEN_TIMEOUT", 0.02, raising=False)
+    monkeypatch.setattr(reset, "_channel", channel)
+    result = run(exercise())
     assert result["status"] == "ERROR" and result["reason_code"] == "cancelled_uncertain"
     assert "manual recovery required" in result["message"]
     assert "old-test" not in str(result) and "new-test" not in str(result)

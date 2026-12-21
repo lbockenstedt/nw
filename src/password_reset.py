@@ -13,6 +13,7 @@ _CONFIRM = re.compile(r"Confirm password:\s*$", re.IGNORECASE)
 _AOS_ENTER = re.compile(r"New password(?: for manager)?:\s*$", re.IGNORECASE)
 _AOS_CONFIRM = re.compile(r"Please retype new password(?: for manager)?:\s*$", re.IGNORECASE)
 _ERROR = re.compile(r"\b(?:invalid|error|denied|failed|not permitted)\b", re.IGNORECASE)
+_CHANNEL_OPEN_TIMEOUT = 15
 
 
 def _failed(text):
@@ -131,7 +132,9 @@ async def _close(connection):
 
 async def _channel(connection):
     """Open a fresh manager prompt, including when an earlier password dialog stalled."""
-    process = await connection.create_process(term_type="vt100", term_size=(80, 24), encoding="utf-8")
+    process = await asyncio.wait_for(
+        connection.create_process(term_type="vt100", term_size=(80, 24), encoding="utf-8"),
+        timeout=_CHANNEL_OPEN_TIMEOUT)
     cli = Channel(process)
     process.stdin.write("\n")
     await cli.expect(_PROMPT)
