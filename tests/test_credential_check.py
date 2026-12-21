@@ -95,6 +95,37 @@ def test_host_pin_required(monkeypatch):
     assert run(credential_check.verify({}, candidates()))["status"] == "ERROR"
 
 
+@pytest.mark.parametrize("operation", ["verify", "reset", "audit"])
+@pytest.mark.parametrize("debug,attempted", [("", True), (" \t ", True), ("1", False), (" 2 ", False)])
+def test_compliance_debug_guard_matches_transport(monkeypatch, operation, debug, attempted):
+    """Blank debug values are disabled; any enabled debug prevents password attempts."""
+    import password_reset
+    import pfsense_audit
+    monkeypatch.setenv("LM_NW_KNOWN_HOSTS", "/test/known_hosts")
+    monkeypatch.setenv("LM_NW_SSH_DEBUG", debug)
+    calls = []
+
+    async def connect(*args, **kwargs):
+        """Stop after the authentication attempt begins."""
+        raise TimeoutError()
+
+    monkeypatch.setattr(asyncssh, "connect", connect)
+    monkeypatch.setattr(password_reset, "_connect", connect)
+    device = {"address": "switch.invalid", "username": "operator", "password": "old-test",
+              "object_type": "cx_switch", "transport": "ssh"}
+    def callback():
+        """Record attempts after prerequisites pass."""
+        calls.append(True)
+    if operation == "verify":
+        result = run(credential_check.verify(device, candidates(), on_attempt=callback))
+    elif operation == "reset":
+        result = run(password_reset.reset(device, candidates(), on_attempt=callback))
+    else:
+        result = run(pfsense_audit.collect(device, on_attempt=callback))
+    assert result["status"] == "ERROR"
+    assert bool(calls) is attempted
+
+
 def test_engine_own_tenant_and_cooldown(monkeypatch):
     """Even a forged hub payload cannot check another tenant's device."""
     engine = NwEngine([{"id": "d1", "tenant_id": "t1"}])
