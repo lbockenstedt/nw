@@ -95,6 +95,8 @@ def test_partial_runtime_and_failed_login_are_not_complete_audits(monkeypatch):
     device = {"address": "firewall.invalid", "username": "operator", "password": "synthetic"}
     result = run(audit.collect(device))
     assert result["status"] == "PARTIAL" and not result["data"]["runtime"]["filter"]["collected"]
+    assert result["data"]["runtime"]["filter"] == {
+        "collected": False, "attempted": True, "reason": "command_failed"}
     assert "SHOULD-NOT-BE-LOGGED" not in str(result)
 
     async def denied(*args, **kwargs):
@@ -224,7 +226,49 @@ def test_runtime_connection_loss_skips_remaining_queries(monkeypatch, error, que
     response = run(audit.collect({"address": "firewall.invalid", "username": "operator", "password": "synthetic"}))
     assert response["status"] == "PARTIAL" and response["data"]["rules"]
     assert len(calls) == queries and response["data"]["runtime"]["nat"]["collected"] is (queries == 2)
+    assert response["data"]["runtime"]["filter"]["attempted"]
+    assert response["data"]["runtime"]["filter"]["reason"] == (
+        "timeout" if error is TimeoutError else "command_failed" if error is ValueError else "connection_lost")
+    if queries == 1:
+        assert response["data"]["runtime"]["nat"] == {
+            "collected": False, "attempted": False, "reason": "skipped_after_disconnect"}
     assert "private-runtime-output" not in str(response)
+
+
+@pytest.mark.parametrize("disconnected", [True, False])
+def test_channel_open_error_stops_only_for_closed_transport(monkeypatch, disconnected):
+    """A closed connection skips NAT; a channel-only refusal still tries it."""
+    from types import SimpleNamespace
+    monkeypatch.setenv("LM_NW_KNOWN_HOSTS", "/fixture/known_hosts")
+    monkeypatch.delenv("LM_NW_SSH_DEBUG", raising=False)
+    queries = []
+
+    async def closed():
+        """Complete synthetic connection shutdown."""
+
+    async def connect(*args, **kwargs):
+        """Provide a session with an observable closed state."""
+        return SimpleNamespace(close=lambda: None, wait_closed=closed,
+                               is_closed=lambda: disconnected)
+
+    async def command(connection, value):
+        """Reject the filter channel and serve an independent NAT query."""
+        if value == audit._COMMANDS["configuration"]:
+            return CONFIG
+        queries.append(value)
+        if value == audit._COMMANDS["filter"]:
+            raise asyncssh.ChannelOpenError(1, "private-runtime-output")
+        return "nat rule\n"
+
+    monkeypatch.setattr(asyncssh, "connect", connect)
+    monkeypatch.setattr(audit, "_command", command)
+    result = run(audit.collect({"address": "firewall.invalid", "username": "operator", "password": "synthetic"}))
+    assert result["status"] == "PARTIAL" and result["data"]["rules"]
+    assert len(queries) == (1 if disconnected else 2)
+    assert result["data"]["runtime"]["nat"]["collected"] is (not disconnected)
+    assert result["data"]["runtime"]["filter"]["reason"] == (
+        "connection_lost" if disconnected else "channel_unavailable")
+    assert "private-runtime-output" not in str(result)
 
 
 @pytest.mark.parametrize("error", [TimeoutError, OSError, asyncssh.ConnectionLost])

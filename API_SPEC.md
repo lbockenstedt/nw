@@ -106,6 +106,9 @@ bound to this spoke via `UPDATE_CONFIG`. Each device dict:
   runtime queries; command-specific failures may still collect independent evidence.
   `runtime.*.collected=false` means evidence is unavailable, whether a query failed
   or was skipped after disconnection; it does not assert that a query was attempted.
+  `runtime.*.attempted` distinguishes those cases; unavailable evidence includes
+  a fixed `reason` code: `command_failed`, `timeout`, `connection_lost`,
+  `channel_unavailable`, `ssh_error`, or `skipped_after_disconnect`.
   `compliance` is always `not_assessed`: this is not packet-flow simulation,
   proof of an open service, policy scoring or a configuration-write adapter.
 

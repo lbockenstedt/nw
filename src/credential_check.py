@@ -35,7 +35,7 @@ async def verify(device, candidates, on_attempt=None):
     """
     import asyncssh
     known_hosts = os.environ.get("LM_NW_KNOWN_HOSTS")
-    if not known_hosts or os.environ.get("LM_NW_SSH_DEBUG"):
+    if not known_hosts or os.environ.get("LM_NW_SSH_DEBUG", "").strip():
         return {"status": "ERROR", "message": "A pinned SSH host and disabled SSH debug logging are required"}
     try:
         address, port = ssh_endpoint(device)
