@@ -264,9 +264,11 @@ async def reset(device, candidates, on_attempt=None):
                 await _close(verified)
                 return {"status": "ERROR", "message": "Reset failed; previous password restored and verified",
                         **({"reason_code": "cancelled_recovered"} if isinstance(error, asyncio.CancelledError) else {})}
-            except (ValueError, TimeoutError, OSError, asyncssh.Error):
+            except (ValueError, TimeoutError, OSError, asyncssh.Error, asyncio.CancelledError) as recovery_error:
                 return {"status": "ERROR", "message": "Reset outcome unknown; manual recovery required using retained vault versions",
-                        **({"reason_code": "cancelled_uncertain"} if isinstance(error, asyncio.CancelledError) else {})}
+                        **({"reason_code": "cancelled_uncertain"}
+                           if isinstance(error, asyncio.CancelledError)
+                           or isinstance(recovery_error, asyncio.CancelledError) else {})}
         reason = (str(error)
                   if isinstance(error, ValueError) and str(error) in {
                       "AOS-S requires include-credentials already enabled in running and startup configuration",
