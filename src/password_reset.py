@@ -13,6 +13,7 @@ _CONFIRM = re.compile(r"Confirm password:\s*$", re.IGNORECASE)
 _AOS_ENTER = re.compile(r"New password(?: for manager)?:\s*$", re.IGNORECASE)
 _AOS_CONFIRM = re.compile(r"Please retype new password(?: for manager)?:\s*$", re.IGNORECASE)
 _ERROR = re.compile(r"\b(?:invalid|error|denied|failed|not permitted)\b", re.IGNORECASE)
+_CHANNEL_OPEN_TIMEOUT = 15
 
 
 def _failed(text):
@@ -131,7 +132,9 @@ async def _close(connection):
 
 async def _channel(connection):
     """Open a fresh manager prompt, including when an earlier password dialog stalled."""
-    process = await connection.create_process(term_type="vt100", term_size=(80, 24), encoding="utf-8")
+    process = await asyncio.wait_for(
+        connection.create_process(term_type="vt100", term_size=(80, 24), encoding="utf-8"),
+        timeout=_CHANNEL_OPEN_TIMEOUT)
     cli = Channel(process)
     process.stdin.write("\n")
     await cli.expect(_PROMPT)
@@ -264,9 +267,11 @@ async def reset(device, candidates, on_attempt=None):
                 await _close(verified)
                 return {"status": "ERROR", "message": "Reset failed; previous password restored and verified",
                         **({"reason_code": "cancelled_recovered"} if isinstance(error, asyncio.CancelledError) else {})}
-            except (ValueError, TimeoutError, OSError, asyncssh.Error):
+            except (ValueError, TimeoutError, OSError, asyncssh.Error, asyncio.CancelledError) as recovery_error:
                 return {"status": "ERROR", "message": "Reset outcome unknown; manual recovery required using retained vault versions",
-                        **({"reason_code": "cancelled_uncertain"} if isinstance(error, asyncio.CancelledError) else {})}
+                        **({"reason_code": "cancelled_uncertain"}
+                           if isinstance(error, asyncio.CancelledError)
+                           or isinstance(recovery_error, asyncio.CancelledError) else {})}
         reason = (str(error)
                   if isinstance(error, ValueError) and str(error) in {
                       "AOS-S requires include-credentials already enabled in running and startup configuration",
@@ -278,4 +283,11 @@ async def reset(device, candidates, on_attempt=None):
         return {"status": "ERROR", "message": reason, "reason_code": code}
     finally:
         if connection is not None:
-            await _close(connection)
+            try:
+                await _close(connection)
+            except asyncio.CancelledError:
+                if not changed:
+                    raise
+                # Do not lose the device outcome after a password write.
+                return {"status": "ERROR", "reason_code": "cancelled_uncertain",
+                        "message": "Reset outcome unknown; manual recovery required using retained vault versions"}
