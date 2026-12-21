@@ -193,7 +193,7 @@ async def collect(device, on_attempt=None):
     import asyncssh
     from credential_check import password_auth_options, ssh_endpoint
     known_hosts = os.environ.get("LM_NW_KNOWN_HOSTS")
-    if not known_hosts or os.environ.get("LM_NW_SSH_DEBUG"):
+    if not known_hosts or os.environ.get("LM_NW_SSH_DEBUG", "").strip():
         return {"status": "ERROR", "message": "A pinned SSH host and disabled SSH debug logging are required"}
     if (not isinstance(device.get("username"), str) or not device["username"].strip()
             or not isinstance(device.get("password"), str) or not device["password"]):
@@ -210,18 +210,28 @@ async def collect(device, on_attempt=None):
             known_hosts=known_hosts, login_timeout=10, **password_auth_options()), timeout=15)
         xml = await _command(connection, _COMMANDS["configuration"])
         result = await asyncio.to_thread(parse_configuration, xml)
-        # False means evidence unavailable, not a claim that the query ran or failed.
-        runtime = {name: {"collected": False} for name in ("filter", "nat")}
+        runtime = {name: {"collected": False, "attempted": False, "reason": "skipped_after_disconnect"}
+                   for name in ("filter", "nat")}
         for name in ("filter", "nat"):
+            runtime[name] = {"collected": False, "attempted": True}
             try:
                 text = await _command(connection, _COMMANDS[name])
-                runtime[name] = {"collected": True, "lines": len(text.splitlines()),
+                runtime[name] = {"collected": True, "attempted": True, "lines": len(text.splitlines()),
                                  "sha256": hashlib.sha256(text.encode()).hexdigest()}
-            except (ValueError, TimeoutError):
-                continue
+            except ValueError:
+                runtime[name]["reason"] = "command_failed"
+            except TimeoutError:
+                runtime[name]["reason"] = "timeout"
             except (OSError, asyncssh.DisconnectError):
+                runtime[name]["reason"] = "connection_lost"
                 break
+            except asyncssh.ChannelOpenError:
+                if connection.is_closed():
+                    runtime[name]["reason"] = "connection_lost"
+                    break
+                runtime[name]["reason"] = "channel_unavailable"
             except asyncssh.Error:
+                runtime[name]["reason"] = "ssh_error"
                 continue
         result.update(collected_at=int(time.time()), runtime=runtime)
         partial = any(not evidence["collected"] for evidence in runtime.values())
