@@ -190,6 +190,10 @@ async def reset(device, candidates, on_attempt=None):
     device = {**device, "address": address, "port": port}
     connection, cli, changed, baseline, persisted = None, None, False, None, False
     already_current = False
+    # Sentinel pattern: a return inside `except` sets the outcome; a second
+    # cancellation in `finally` (e.g. during SSH cleanup) overwrites it only
+    # when a password write already occurred, guaranteeing the caller never
+    # sees success for an ambiguous state.
     try:
         # A repeated request never rewrites an already accepted latest password.
         if on_attempt is not None:
