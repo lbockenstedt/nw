@@ -123,6 +123,9 @@ async def _close(connection):
     connection.close()
     try:
         await asyncio.wait_for(connection.wait_closed(), timeout=5)
+    except asyncio.CancelledError:
+        connection.abort()
+        raise
     except (TimeoutError, OSError, asyncssh.Error):
         # The socket is closed; the caller still receives explicit outcome evidence.
         import logging
@@ -160,7 +163,7 @@ async def reset(device, candidates, on_attempt=None):
     maximum = 64 if family == "aos_switch" else 32
     minimum_character = 33 if family == "aos_switch" else 32
     pin = os.environ.get("LM_NW_KNOWN_HOSTS")
-    if not pin or os.environ.get("LM_NW_SSH_DEBUG"):
+    if not pin or os.environ.get("LM_NW_SSH_DEBUG", "").strip():
         return {"status": "ERROR", "message": "A pinned SSH host and disabled SSH debug logging are required"}
     if not isinstance(candidates, list) or len(candidates) != 2:
         return {"status": "ERROR", "message": "Stage a new password and preserve the previous version"}
@@ -187,6 +190,7 @@ async def reset(device, candidates, on_attempt=None):
     device = {**device, "address": address, "port": port}
     connection, cli, changed, baseline, persisted = None, None, False, None, False
     already_current = False
+    finalized = False
     try:
         # A repeated request never rewrites an already accepted latest password.
         if on_attempt is not None:
@@ -211,6 +215,7 @@ async def reset(device, candidates, on_attempt=None):
                 startup = await cli.command(startup_command)
                 if _configuration(baseline, username, family)[0] != _configuration(startup, username, family)[0]:
                     raise ValueError("Saved password configuration not verified")
+            finalized = True
             return {"status": "SUCCESS", "data": {"version": latest["version"], "changed": False}}
         if _configuration(baseline, username, family)[0] != _configuration(startup, username, family)[0]:
             raise ValueError("Unsaved configuration must be resolved before rotation")
@@ -236,12 +241,14 @@ async def reset(device, candidates, on_attempt=None):
         startup = await cli.command(startup_command)
         if _configuration(current, username, family)[0] != _configuration(startup, username, family)[0]:
             raise ValueError("Saved password configuration not verified")
+        finalized = True
         return {"status": "SUCCESS", "data": {"version": latest["version"], "changed": True}}
     except (ValueError, TimeoutError, OSError, asyncssh.Error, asyncio.CancelledError) as error:
         if isinstance(error, asyncio.CancelledError) and not changed:
             raise
         # A deadline must attempt bounded recovery, not abandon a changed password.
         if changed and cli is not None:
+            recovery_verified = False
             try:
                 # A fresh channel prevents recovery commands entering a stalled password prompt.
                 cli.process.close()
@@ -261,10 +268,19 @@ async def reset(device, candidates, on_attempt=None):
                     if _configuration(restored, username, family)[0] != _configuration(startup, username, family)[0]:
                         raise ValueError("Recovery persistence not verified")
                 verified = await _connect(device, username, old, pin)
+                recovery_verified = True
                 await _close(verified)
+                finalized = True
                 return {"status": "ERROR", "message": "Reset failed; previous password restored and verified",
                         **({"reason_code": "cancelled_recovered"} if isinstance(error, asyncio.CancelledError) else {})}
+            except asyncio.CancelledError:
+                finalized = True
+                return {"status": "ERROR",
+                        "message": ("Reset failed; previous password restored and verified" if recovery_verified else
+                                    "Recovery interrupted; outcome unknown; manual recovery required using retained vault versions"),
+                        "reason_code": "cancelled_recovered" if recovery_verified else "cancelled_uncertain"}
             except (ValueError, TimeoutError, OSError, asyncssh.Error):
+                finalized = True
                 return {"status": "ERROR", "message": "Reset outcome unknown; manual recovery required using retained vault versions",
                         **({"reason_code": "cancelled_uncertain"} if isinstance(error, asyncio.CancelledError) else {})}
         reason = (str(error)
@@ -275,7 +291,14 @@ async def reset(device, candidates, on_attempt=None):
                   else "Reset refused or unavailable; check host pin, account, connectivity and saved configuration")
         code = ("authentication_refused" if isinstance(error, asyncssh.PermissionDenied)
                 else "configuration_refused" if isinstance(error, ValueError) else "connection_failed")
+        finalized = True
         return {"status": "ERROR", "message": reason, "reason_code": code}
     finally:
         if connection is not None:
-            await _close(connection)
+            try:
+                await _close(connection)
+            except asyncio.CancelledError:
+                if not finalized:
+                    raise
+                import logging
+                logging.getLogger(__name__).warning("Password reset SSH cleanup interrupted after recording the outcome")
