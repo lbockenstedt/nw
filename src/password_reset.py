@@ -160,7 +160,7 @@ async def reset(device, candidates, on_attempt=None):
     maximum = 64 if family == "aos_switch" else 32
     minimum_character = 33 if family == "aos_switch" else 32
     pin = os.environ.get("LM_NW_KNOWN_HOSTS")
-    if not pin or os.environ.get("LM_NW_SSH_DEBUG"):
+    if not pin or os.environ.get("LM_NW_SSH_DEBUG", "").strip():
         return {"status": "ERROR", "message": "A pinned SSH host and disabled SSH debug logging are required"}
     if not isinstance(candidates, list) or len(candidates) != 2:
         return {"status": "ERROR", "message": "Stage a new password and preserve the previous version"}
