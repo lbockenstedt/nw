@@ -286,8 +286,14 @@ async def reset(device, candidates, on_attempt=None):
             try:
                 await _close(connection)
             except asyncio.CancelledError:
+                # Two-phase cancellation: the recovery block above may already have
+                # returned cancelled_uncertain or cancelled_recovered. This finally
+                # block can still fire because closing the connection re-raises the
+                # task's cancellation. When that happens after a password write,
+                # we overwrite the intermediate outcome with the conservative
+                # cancelled_uncertain result to guarantee the caller never sees
+                # success for an ambiguous state.
                 if not changed:
                     raise
-                # Do not lose the device outcome after a password write.
                 return {"status": "ERROR", "reason_code": "cancelled_uncertain",
                         "message": "Reset outcome unknown; manual recovery required using retained vault versions"}
