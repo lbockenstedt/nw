@@ -301,3 +301,11 @@ async def reset(device, candidates, on_attempt=None):
                     raise
                 return {"status": "ERROR", "reason_code": "cancelled_uncertain",
                         "message": "Reset outcome unknown; manual recovery required using retained vault versions"}
+            except Exception:
+                # An unexpected cleanup exception after a password write means the
+                # device state is uncertain; return an appropriate error rather than
+                # letting the cleanup exception mask the original outcome.
+                if not changed:
+                    raise
+                return {"status": "ERROR", "reason_code": "cleanup_uncertain",
+                        "message": "Reset outcome unknown; manual recovery required using retained vault versions"}
