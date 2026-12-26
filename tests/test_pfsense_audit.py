@@ -271,6 +271,46 @@ def test_channel_open_error_stops_only_for_closed_transport(monkeypatch, disconn
     assert "private-runtime-output" not in str(result)
 
 
+def test_channel_open_error_with_is_closed_raising_treats_as_disconnected(monkeypatch):
+    """When is_closed() raises, the code falls back to connection_lost (fail-safe)."""
+    from types import SimpleNamespace
+    monkeypatch.setenv("LM_NW_KNOWN_HOSTS", "/fixture/known_hosts")
+    monkeypatch.delenv("LM_NW_SSH_DEBUG", raising=False)
+    queries = []
+
+    async def closed():
+        """Complete synthetic connection shutdown."""
+
+    def broken_is_closed():
+        """Simulate a transport that raises when queried for closed state."""
+        raise RuntimeError("broken transport")
+
+    async def connect(*args, **kwargs):
+        """Provide a session whose is_closed() raises."""
+        return SimpleNamespace(close=lambda: None, wait_closed=closed,
+                               is_closed=broken_is_closed)
+
+    async def command(connection, value):
+        """Reject the filter channel; NAT must be skipped."""
+        if value == audit._COMMANDS["configuration"]:
+            return CONFIG
+        queries.append(value)
+        if value == audit._COMMANDS["filter"]:
+            raise asyncssh.ChannelOpenError(1, "private-runtime-output")
+        return "nat rule\n"
+
+    monkeypatch.setattr(asyncssh, "connect", connect)
+    monkeypatch.setattr(audit, "_command", command)
+    result = run(audit.collect({"address": "firewall.invalid", "username": "operator", "password": "synthetic"}))
+    assert result["status"] == "PARTIAL" and result["data"]["rules"]
+    # is_closed() raising → closed=True → NAT skipped, same as disconnected=True
+    assert len(queries) == 1
+    assert result["data"]["runtime"]["nat"] == {
+        "collected": False, "attempted": False, "reason": "skipped_after_disconnect"}
+    assert result["data"]["runtime"]["filter"]["reason"] == "connection_lost"
+    assert "private-runtime-output" not in str(result)
+
+
 @pytest.mark.parametrize("error", [TimeoutError, OSError, asyncssh.ConnectionLost])
 def test_runtime_failure_preserves_parsed_configuration(monkeypatch, error):
     """Failed runtime reads cannot discard already collected rules and NAT."""
