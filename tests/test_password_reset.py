@@ -263,6 +263,55 @@ def test_cancellation_during_final_close_preserves_postwrite_outcome(fixture, mo
         assert "old-test" not in str(result) and "new-test" not in str(result)
 
 
+@pytest.mark.parametrize("exc_type", [RuntimeError, OSError, ValueError],
+                         ids=["RuntimeError", "OSError", "ValueError"])
+def test_unexpected_cleanup_exception_after_write_reports_uncertainty(fixture, monkeypatch, exc_type):
+    """A non-cancellation error in final SSH cleanup must not mask a post-write outcome.
+
+    Locks in the review follow-up to #416: the `finally` block only guarded
+    `asyncio.CancelledError`, so an arbitrary exception from `_close` after a
+    password write propagated and hid the fact that device state was uncertain.
+    Parametrized over multiple exception types so the guard stays generic
+    rather than tuned to one class (#444).
+    """
+    original_close = reset._close
+    closes = []
+
+    async def close(connection):
+        """Raise an unexpected error only during the final cleanup."""
+        closes.append(True)
+        if len(closes) == 2:
+            raise exc_type("socket teardown exploded")
+        await original_close(connection)
+
+    monkeypatch.setattr(reset, "_close", close)
+    result = run(reset.reset(device(), versions()))
+    assert result["status"] == "ERROR" and result["reason_code"] == "cleanup_uncertain"
+    assert "manual recovery required" in result["message"]
+    assert "new-test" not in str(result) and "old-test" not in str(result)
+
+
+@pytest.mark.parametrize("exc_type", [RuntimeError, OSError, ValueError],
+                         ids=["RuntimeError", "OSError", "ValueError"])
+def test_unexpected_cleanup_exception_before_write_propagates(fixture, monkeypatch, exc_type):
+    """Before any password write an unexpected cleanup error still propagates."""
+    original_close = reset._close
+
+    async def refuse_channel(connection):
+        """Fail after connecting but before a password write."""
+        raise ValueError("fixture refusal")
+
+    async def close(connection):
+        """Raise an unexpected error during the pre-write cleanup."""
+        raise exc_type("socket teardown exploded")
+
+    monkeypatch.setattr(reset, "_channel", refuse_channel)
+    monkeypatch.setattr(reset, "_close", close)
+    with pytest.raises(exc_type):
+        run(reset.reset(device(), versions()))
+    assert not fixture["changes"]
+
+
 @pytest.fixture
 def fixture(monkeypatch):
     """Simulate a switch retaining an authenticated recovery session."""
