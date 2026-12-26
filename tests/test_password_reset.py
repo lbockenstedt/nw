@@ -440,6 +440,24 @@ def test_inconclusive_recovery_never_returns_success(fixture, monkeypatch):
     assert result["status"] == "ERROR" and "manual recovery required" in result["message"]
 
 
+def test_unexpected_error_with_cleanup_failure_after_write(fixture, monkeypatch):
+    """When an unexpected error occurs AND cleanup also raises, the cleanup_uncertain path is returned."""
+    import asyncio
+    original_close = reset._close
+
+    async def close(connection):
+        """Raise an unexpected error during cleanup after a password write."""
+        raise RuntimeError("cleanup exploded")
+
+    monkeypatch.setattr(reset, "_close", close)
+    result = run(reset.reset(device(), versions()))
+    assert result["status"] == "ERROR"
+    assert result["reason_code"] == "cleanup_uncertain"
+    assert "manual recovery required" in result["message"]
+    assert "old-test" not in str(result) and "new-test" not in str(result)
+    assert fixture["changes"]  # confirm a password write actually occurred
+
+
 @pytest.mark.parametrize("transport", ["ssh", "auto", None])
 def test_aos_s_reset_uses_manager_account_and_write_memory(fixture, transport):
     """AOS-S verifies a new login and startup hash without changing the operator."""
