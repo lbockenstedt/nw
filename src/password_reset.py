@@ -190,6 +190,10 @@ async def reset(device, candidates, on_attempt=None):
     device = {**device, "address": address, "port": port}
     connection, cli, changed, baseline, persisted = None, None, False, None, False
     already_current = False
+    # Sentinel pattern: a return inside `except` sets the outcome; a second
+    # cancellation in `finally` (e.g. during SSH cleanup) overwrites it only
+    # when a password write already occurred, guaranteeing the caller never
+    # sees success for an ambiguous state.
     try:
         # A repeated request never rewrites an already accepted latest password.
         if on_attempt is not None:
@@ -286,8 +290,22 @@ async def reset(device, candidates, on_attempt=None):
             try:
                 await _close(connection)
             except asyncio.CancelledError:
+                # Two-phase cancellation: the recovery block above may already have
+                # returned cancelled_uncertain or cancelled_recovered. This finally
+                # block can still fire because closing the connection re-raises the
+                # task's cancellation. When that happens after a password write,
+                # we overwrite the intermediate outcome with the conservative
+                # cancelled_uncertain result to guarantee the caller never sees
+                # success for an ambiguous state.
                 if not changed:
                     raise
-                # Do not lose the device outcome after a password write.
                 return {"status": "ERROR", "reason_code": "cancelled_uncertain",
+                        "message": "Reset outcome unknown; manual recovery required using retained vault versions"}
+            except Exception:
+                # An unexpected cleanup exception after a password write means the
+                # device state is uncertain; return an appropriate error rather than
+                # letting the cleanup exception mask the original outcome.
+                if not changed:
+                    raise
+                return {"status": "ERROR", "reason_code": "cleanup_uncertain",
                         "message": "Reset outcome unknown; manual recovery required using retained vault versions"}

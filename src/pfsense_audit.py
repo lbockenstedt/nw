@@ -226,7 +226,11 @@ async def collect(device, on_attempt=None):
                 runtime[name]["reason"] = "connection_lost"
                 break
             except asyncssh.ChannelOpenError:
-                if connection.is_closed():
+                try:
+                    closed = connection.is_closed()
+                except Exception:
+                    closed = True
+                if closed:
                     runtime[name]["reason"] = "connection_lost"
                     break
                 runtime[name]["reason"] = "channel_unavailable"
