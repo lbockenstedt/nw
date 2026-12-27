@@ -276,6 +276,16 @@ async def reset(device, candidates, on_attempt=None):
                         **({"reason_code": "cancelled_uncertain"}
                            if isinstance(error, asyncio.CancelledError)
                            or isinstance(recovery_error, asyncio.CancelledError) else {})}
+            except Exception as recovery_error:
+                # An unenumerated failure during recovery of a changed password
+                # still leaves the device state uncertain; the caller must receive
+                # the explicit outcome envelope rather than a raw exception
+                # (review follow-up to #416).
+                import logging
+                logging.getLogger(__name__).warning(
+                    "Password reset recovery failed unexpectedly: %s", type(recovery_error).__name__)
+                return {"status": "ERROR", "message": "Reset outcome unknown; manual recovery required using retained vault versions",
+                        **({"reason_code": "cancelled_uncertain"} if isinstance(error, asyncio.CancelledError) else {})}
         reason = (str(error)
                   if isinstance(error, ValueError) and str(error) in {
                       "AOS-S requires include-credentials already enabled in running and startup configuration",

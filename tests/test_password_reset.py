@@ -312,6 +312,71 @@ def test_unexpected_cleanup_exception_before_write_propagates(fixture, monkeypat
     assert not fixture["changes"]
 
 
+@pytest.mark.parametrize("exc_type", [KeyError, TypeError, RuntimeError],
+                         ids=["KeyError", "TypeError", "RuntimeError"])
+def test_unexpected_recovery_exception_after_write_reports_uncertainty(fixture, monkeypatch, exc_type):
+    """An unenumerated recovery failure must not escape the explicit outcome contract.
+
+    Locks in the review follow-up to #416 tracked in #421: bounded recovery
+    caught only the enumerated failure classes, so an unexpected exception type
+    during recovery of a changed password propagated raw and hid the uncertain
+    device state from the caller. Parametrized over unenumerated types so the
+    guard stays generic rather than tuned to one class (#444).
+    """
+    fixture["fail_save"] = True
+    original_channel = reset._channel
+    count = [0]
+
+    async def channel(connection):
+        """Explode with an unenumerated type when recovery needs a fresh prompt."""
+        count[0] += 1
+        if count[0] > 1:
+            raise exc_type("recovery channel exploded")
+        return await original_channel(connection)
+
+    monkeypatch.setattr(reset, "_channel", channel)
+    result = run(reset.reset(device(), versions()))
+    assert result["status"] == "ERROR"
+    assert "manual recovery required" in result["message"]
+    assert "restored and verified" not in result["message"]
+    assert "new-test" not in str(result) and "old-test" not in str(result)
+
+
+def test_unexpected_recovery_exception_during_cancellation_keeps_cancelled_uncertain(fixture, monkeypatch):
+    """A cancelled reset whose recovery fails unexpectedly stays cancelled_uncertain."""
+    import asyncio
+    original_channel = reset._channel
+    cancelled = []
+
+    async def channel(connection):
+        """Cancel the post-write save, then explode during the recovery channel."""
+        cli = await original_channel(connection)
+        command = cli.command
+        recovery = len(cancelled) > 0
+
+        async def execute(value):
+            """Interrupt the first post-write save only."""
+            if not recovery and value == "copy running-config startup-config":
+                cancelled.append(True)
+                raise asyncio.CancelledError()
+            return await command(value)
+
+        cli.command = execute
+        return cli
+
+    async def recovering_channel(connection):
+        """Fail with an unenumerated type once recovery reopens a channel."""
+        if cancelled:
+            raise KeyError("recovery exploded")
+        return await channel(connection)
+
+    monkeypatch.setattr(reset, "_channel", recovering_channel)
+    result = run(reset.reset(device(), versions()))
+    assert result["status"] == "ERROR" and result["reason_code"] == "cancelled_uncertain"
+    assert "manual recovery required" in result["message"]
+    assert "new-test" not in str(result) and "old-test" not in str(result)
+
+
 @pytest.fixture
 def fixture(monkeypatch):
     """Simulate a switch retaining an authenticated recovery session."""
