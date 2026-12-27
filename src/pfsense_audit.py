@@ -219,7 +219,7 @@ async def collect(device, on_attempt=None):
                 runtime[name] = {"collected": True, "attempted": True, "lines": len(text.splitlines()),
                                  "sha256": hashlib.sha256(text.encode()).hexdigest()}
             except ValueError:
-                runtime[name]["reason"] = "command_failed"
+                runtime[name]["reason"] = "command_failed"  # legacy: covers exit, size and decode
             except TimeoutError:
                 runtime[name]["reason"] = "timeout"
             except (OSError, asyncssh.DisconnectError):
