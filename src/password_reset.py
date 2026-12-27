@@ -294,9 +294,10 @@ async def reset(device, candidates, on_attempt=None):
                 # returned cancelled_uncertain or cancelled_recovered. This finally
                 # block can still fire because closing the connection re-raises the
                 # task's cancellation. When that happens after a password write,
-                # we overwrite the intermediate outcome with the conservative
-                # cancelled_uncertain result to guarantee the caller never sees
-                # success for an ambiguous state.
+                # a return in finally replaces any prior return (Python's rule that
+                # a finally return supersedes the try/except return), so we return
+                # the conservative cancelled_uncertain result to guarantee the
+                # caller never sees success for an ambiguous state.
                 if not changed:
                     raise
                 return {"status": "ERROR", "reason_code": "cancelled_uncertain",
