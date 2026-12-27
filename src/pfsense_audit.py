@@ -157,6 +157,10 @@ def parse_configuration(xml):
     }
 
 
+class CommandExitError(ValueError):
+    """Raised when an SSH command exits with a non-zero status."""
+
+
 async def _read(reader, limit):
     """Bound stream memory before accepting remotely supplied output."""
     chunks, size = [], 0
@@ -179,7 +183,7 @@ async def _command(connection, command):
     try:
         output, _stderr, _ = await asyncio.wait_for(asyncio.gather(*tasks), timeout=15)
         if process.exit_status != 0:
-            raise ValueError("SSH account cannot read required firewall evidence")
+            raise CommandExitError("SSH account cannot read required firewall evidence")
         return output
     finally:
         process.close()
@@ -218,8 +222,16 @@ async def collect(device, on_attempt=None):
                 text = await _command(connection, _COMMANDS[name])
                 runtime[name] = {"collected": True, "attempted": True, "lines": len(text.splitlines()),
                                  "sha256": hashlib.sha256(text.encode()).hexdigest()}
-            except ValueError:
-                runtime[name]["reason"] = "command_failed"  # legacy: covers exit, size and decode
+            except CommandExitError:
+                runtime[name]["reason"] = "exit_nonzero"
+            except ValueError as exc:
+                _msg = str(exc)
+                if "size limit" in _msg:
+                    runtime[name]["reason"] = "output_exceeded"
+                elif "decode" in _msg.lower():
+                    runtime[name]["reason"] = "decode_error"
+                else:
+                    runtime[name]["reason"] = "command_failed"  # fallback for unrecognized codes
             except TimeoutError:
                 runtime[name]["reason"] = "timeout"
             except (OSError, asyncssh.DisconnectError):
