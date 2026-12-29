@@ -583,3 +583,73 @@ def test_nmap_augment_uses_argument_separator(monkeypatch):
     dash_idx = invoked_args.index("--")
     assert invoked_args[dash_idx + 1] == "192.168.1.100"
 
+
+# ── L1 fingerprint detection ('L1 Switches' classification) ─────────────────
+# An AOS switch running the specific L1 code carries the goodmand dev_hubmode
+# image stamp / KB.16.02.0000x firmware in its banner; the scan places it under
+# 'L1 Switches' in the NW Device inventory, not 'Switches'.
+L1_STAMP = ("/ws/goodmand/dev_hubmode/code/build/bom(goodmand_dev_hubmode_hub)"
+            " / KB.16.02.0000x")
+L1_BANNER = "Hewlett Packard Enterprise\nImage stamp:" + L1_STAMP + "\n"
+
+
+def test_is_l1_switch_fingerprint():
+    from nw_scanner import is_l1_switch
+    assert is_l1_switch(L1_STAMP)
+    # The stamp alone, or the firmware stamp alone, is conclusive.
+    assert is_l1_switch("/ws/goodmand/dev_hubmode/code/build/"
+                        "bom(goodmand_dev_hubmode_hub)")
+    assert is_l1_switch("Firmware version: KB.16.02.0000x")
+    # Whitespace/line-wrapping and case tolerant.
+    assert is_l1_switch("/ws/goodmand/dev_hubmode/code/build/\n"
+                        "bom(goodmand_dev_hubmode_hub) / kb.16.02.0000x")
+    # Other AOS-S firmware / build paths are NOT the L1 fingerprint.
+    assert not is_l1_switch("Aruba 3810M Switch Stack, revision KB.16.11.0031, "
+                            "ROM KB.16.01.0008")
+    assert not is_l1_switch("/ws/goodmand/dev_hubmode/code/build/bom(other_build)")
+    assert not is_l1_switch("")
+    assert not is_l1_switch(None)
+
+
+def test_scan_ssh_l1_switch_grouped_as_l1_switches():
+    scanner = NwScanner(
+        CREDS,
+        tcp_probe=make_probe({"10.0.0.50": {22}}),
+        ssh_identify=make_ssh({"10.0.0.50": L1_BANNER}),
+        snmp_identify=make_snmp({}),
+    )
+    res = run(scanner.scan(["10.0.0.50"]))
+    dev = res["identified"][0]
+    assert dev["object_type"] == "aos_switch"
+    assert dev["group"] == "L1 Switches"
+
+
+def test_scan_plain_aos_switch_is_not_l1_grouped():
+    scanner = NwScanner(
+        CREDS,
+        tcp_probe=make_probe({"10.0.0.51": {22}}),
+        ssh_identify=make_ssh({"10.0.0.51": "Aruba JL256A 2930F, KB.16.11.0031"}),
+        snmp_identify=make_snmp({}),
+    )
+    res = run(scanner.scan(["10.0.0.51"]))
+    dev = res["identified"][0]
+    assert dev["object_type"] == "aos_switch"
+    assert dev["group"] == ""
+
+
+def test_scan_snmp_l1_switch_grouped_as_l1_switches():
+    scanner = NwScanner(
+        CREDS,
+        # SNMP (UDP 161) is only asked when a TCP port answered or the host was
+        # pinged — open 80 so the SNMP phase runs (same trick as the fallback
+        # test above).
+        tcp_probe=make_probe({"10.0.0.52": {80}}),
+        ssh_identify=make_ssh({}),
+        snmp_identify=make_snmp({"10.0.0.52": "Aruba 3810M Switch Stack, "
+                                              "revision KB.16.02.0000x"}),
+    )
+    res = run(scanner.scan(["10.0.0.52"]))
+    dev = res["identified"][0]
+    assert dev["object_type"] == "aos_switch"
+    assert dev["group"] == "L1 Switches"
+

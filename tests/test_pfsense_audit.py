@@ -97,6 +97,7 @@ def test_partial_runtime_and_failed_login_are_not_complete_audits(monkeypatch):
     assert result["status"] == "PARTIAL" and not result["data"]["runtime"]["filter"]["collected"]
     assert result["data"]["runtime"]["filter"] == {
         "collected": False, "attempted": True, "reason": "command_failed"}
+    # Newer hubs see the sanitized reason code; legacy hubs still see command_failed
     assert "SHOULD-NOT-BE-LOGGED" not in str(result)
 
     async def denied(*args, **kwargs):
