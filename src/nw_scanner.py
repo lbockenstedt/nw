@@ -60,6 +60,50 @@ MAX_CRAWL_DEPTH = 3
 # object_type families the scanner can identify (the manageable ones).
 _MANAGEABLE = ("aos_switch", "cx_switch", "ex_switch", "gateway", "ipmi")
 
+# ── L1 (Layer-1 hub-mode) AOS switch fingerprint ─────────────────────────────
+# AOS switches flashed with the Layer-1 hub-mode code carry a distinctive image
+# stamp in their ``show version`` banner / SNMP sysDescr:
+#
+#   /ws/goodmand/dev_hubmode/code/build/bom(goodmand_dev_hubmode_hub) / KB.16.02.0000x
+#
+# These are AOS (AOS-S) switches running the specific L1 code build, so the NW
+# Device inventory files them under 'L1 Switches' rather than 'Switches'. The
+# fingerprint is the build path itself and/or the KB.16.02.0000x firmware stamp
+# that follows it on the same banner line; either one alone is conclusive.
+L1_IMAGE_STAMP = "/ws/goodmand/dev_hubmode/code/build/bom(goodmand_dev_hubmode_hub)"
+L1_FIRMWARE = "KB.16.02.0000x"
+# Whitespace-tolerant, case-insensitive matches: a banner can wrap the long
+# stamp across lines and mix case in the firmware token.
+_L1_STAMP_RE = re.compile(
+    r"/ws/goodmand/dev_hubmode/code/build/bom\(goodmand_dev_hubmode_hub\)",
+    re.IGNORECASE)
+_L1_FW_RE = re.compile(re.escape(L1_FIRMWARE), re.IGNORECASE)
+
+
+def is_l1_switch(text: str) -> bool:
+    """True when ``text`` (a ``show version`` banner, sysDescr or nmap service
+    string) carries the L1 fingerprint: the goodmand dev_hubmode image stamp
+    and/or the KB.16.02.0000x firmware stamp. Both identify an AOS switch
+    running the specific L1 code — see the L1_IMAGE_STAMP comment above."""
+    # Squash all whitespace so a line-wrapped stamp still matches.
+    t = re.sub(r"\s+", "", str(text or ""))
+    if not t:
+        return False
+    return bool(_L1_STAMP_RE.search(t) or _L1_FW_RE.search(t))
+
+
+def device_is_l1(device: Dict[str, Any]) -> bool:
+    """True when a fleet device record already carries L1 evidence: an explicit
+    ``group`` of 'L1 Switches', or an image/firmware/os/version field that
+    matches :func:`is_l1_switch`."""
+    d = device or {}
+    if str(d.get("group") or "") == "L1 Switches":
+        return True
+    for field in ("image", "firmware", "os", "version"):
+        if is_l1_switch(d.get(field)):
+            return True
+    return False
+
 
 # ── Vendor classification ────────────────────────────────────────────────────
 # sysObjectID prefixes of out-of-band controllers: HPE iLO (enterprise 232, agents
@@ -545,6 +589,9 @@ class NwScanner:
             "open_ports": [], "method": None, "credential": None,
             "credential_id": None, "reachable": False,
             "snmp_ok": None, "snmp_credential_id": None,
+            # NW Device inventory group: 'L1 Switches' for AOS switches running
+            # the L1 build fingerprint (is_l1_switch), '' otherwise.
+            "group": "",
         }
 
     async def _fingerprint(self, host: str,
@@ -612,6 +659,12 @@ class NwScanner:
                                   credential_id=cred.get("id"),
                                   hostname=info.get("hostname") or result["hostname"],
                                   os=_os_from_banner(banner))
+                    # An AOS switch carrying the L1 build fingerprint (the
+                    # goodmand dev_hubmode image stamp / KB.16.02.0000x) is an
+                    # AOS switch running the specific L1 code — place it under
+                    # 'L1 Switches' in the NW Device inventory, not 'Switches'.
+                    if is_l1_switch(banner):
+                        result["group"] = "L1 Switches"
                     # Wait for the SNMP answer so the monitoring sync knows which credential to use.
                     if snmp is not None:
                         await snmp
@@ -636,6 +689,11 @@ class NwScanner:
                               credential_id=cred.get("id"),
                               hostname=info.get("hostname") or result["hostname"],
                               os=_os_from_banner(descr))
+                # The sysDescr can carry the same L1 fingerprint (the
+                # KB.16.02.0000x firmware revision) — same 'L1 Switches'
+                # placement as the SSH path above.
+                if is_l1_switch(descr):
+                    result["group"] = "L1 Switches"
                 return result
             # Answered SNMP but isn't a platform we auto-add: still monitorable.
             result["profile"] = {"sys_descr": " ".join(descr.split())[:300]}

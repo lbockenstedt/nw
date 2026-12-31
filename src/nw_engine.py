@@ -1137,6 +1137,31 @@ class NwEngine:
             logger.debug("nw log_datum %s failed", method, exc_info=True)
 
     # ── Fleet ───────────────────────────────────────────────────────────────
+    def _inventory_group(self, device: Dict[str, Any]) -> str:
+        """NW Device inventory group for a fleet row.
+
+        AOS switches running the specific L1 code — they carry the goodmand
+        dev_hubmode image stamp / KB.16.02.0000x firmware fingerprint (see
+        nw_scanner.is_l1_switch) — are placed under 'L1 Switches'; every other
+        switch family stays 'Switches'. Non-switch families get no group: the
+        inventory only groups switches."""
+        from nw_scanner import device_is_l1, is_l1_switch
+        # Evidence on the device record itself (group / image / firmware / os /
+        # version), pushed by the hub from the scan result.
+        if device_is_l1(device):
+            return "L1 Switches"
+        # A cached device_info (from a poll) carries the firmware stamp the
+        # record lacks — check it without a new network call.
+        for (did, _tenant, _addr), (_ts, env) in self._device_info_cache.items():
+            if did != device.get("id"):
+                continue
+            info = (env or {}).get("data")
+            if isinstance(info, dict) and is_l1_switch(info.get("firmware")):
+                return "L1 Switches"
+        if device.get("object_type") in ("aos_switch", "cx_switch", "ex_switch"):
+            return "Switches"
+        return ""
+
     async def list_devices(self, tenant: Optional[str] = None) -> Dict[str, Any]:
         """Fleet summary (no credentials) with live reachability via a
         concurrent progress-guarded probe per device (see :mod:`heartbeat`: an
@@ -1187,6 +1212,9 @@ class NwEngine:
                 "name": d.get("name", ""),
                 "object_type": d.get("object_type", ""),
                 "address": d.get("address", ""),
+                # NW Device inventory group ('L1 Switches' vs 'Switches' — see
+                # _inventory_group).
+                "group": self._inventory_group(d),
                 "transport": NwDriver._resolve_transport(d),
                 "reachable": rcell.get("reachable"),
                 "latency_ms": rcell.get("latency_ms"),

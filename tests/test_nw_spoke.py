@@ -237,6 +237,37 @@ def test_list_devices_no_shared_tenant_excludes_shared_flag(monkeypatch):
     assert ids == {"acme-sw"}
 
 
+# ── Inventory group: 'L1 Switches' vs 'Switches' ─────────────────────────────
+# An AOS switch running the specific L1 code (goodmand dev_hubmode image stamp /
+# KB.16.02.0000x firmware — nw_scanner.is_l1_switch) is placed under
+# 'L1 Switches' in the NW Device inventory; every other switch stays 'Switches'.
+def test_list_devices_groups_l1_switches(monkeypatch):
+    _no_probe(monkeypatch)
+    spoke = _spoke_with([
+        {"id": "l1-sw", "name": "l1", "object_type": "aos_switch",
+         "address": "10.0.0.6", "firmware": "KB.16.02.0000x"},
+        {"id": "plain-sw", "name": "plain", "object_type": "aos_switch",
+         "address": "10.0.0.7", "firmware": "KB.16.11.0031"},
+    ])
+    res = _run(spoke.handle_command("NW_LIST_DEVICES", {}))
+    by_id = {r["id"]: r for r in res["data"]}
+    assert by_id["l1-sw"]["group"] == "L1 Switches"
+    assert by_id["plain-sw"]["group"] == "Switches"
+
+
+def test_list_devices_l1_group_from_cached_device_info(monkeypatch):
+    _no_probe(monkeypatch)
+    spoke = _spoke_with([
+        {"id": "c-sw", "name": "c", "object_type": "aos_switch",
+         "address": "10.0.0.8"},
+    ])
+    # A poll cached the device_info carrying the L1 firmware stamp.
+    spoke.engine._device_info_cache[("c-sw", "", "10.0.0.8")] = (
+        0.0, {"status": "SUCCESS", "data": {"firmware": "KB.16.02.0000x"}})
+    res = _run(spoke.handle_command("NW_LIST_DEVICES", {}))
+    assert res["data"][0]["group"] == "L1 Switches"
+
+
 # ── Fleet reachability uses the heartbeat idle-guard, not a fixed wall clock ─
 # Regression for the AOS-S DIST-SW case: a switch that streams a slow login
 # banner takes longer than the old fixed 3s budget to reach a prompt, but keeps
